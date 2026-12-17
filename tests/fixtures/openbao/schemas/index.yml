@@ -1,0 +1,9 @@
+---
+# 문서 경로 패턴 -> 스키마. 가짜 OpenBao가 이 패턴 밖의 읽기를 위반으로 남기고 문서를 스키마로 검사한다.
+"inventory/assets/+": inventory/asset.schema.json
+"inventory/assets/+/endpoints": inventory/endpoints.schema.json
+"inventory/config/config_backup": inventory/config/config_backup.schema.json
+"inventory/services/rustfs": inventory/services/rustfs.schema.json
+"secrets/assets/+/credentials/+": secrets/credential.schema.json
+"secrets/services/alert/notify": secrets/services/alert_notify.schema.json
+"secrets/services/rustfs/config_backup": secrets/services/rustfs/config_backup.schema.json

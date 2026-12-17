@@ -1,0 +1,11 @@
+---
+# FortiGate firewall configuration backup playbook. The role is added by the FortiGate backup ticket.
+- name: Backup FortiGate firewall configuration
+  hosts: fortigate_firewalls
+  gather_facts: false
+  connection: local
+  become: false
+  tasks:
+    - name: Placeholder for the FortiGate backup role
+      ansible.builtin.debug:
+        msg: "FortiGate backup role is not wired yet."

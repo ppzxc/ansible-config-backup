@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "가명 fixture와 golden(RFC 5737·example.com만 씀)"
+paths = [
+  '''tests/fixtures/.*''',
+  '''tests/golden/.*''',
+  '''uv\.lock''',
+]

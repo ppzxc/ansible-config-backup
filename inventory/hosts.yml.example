@@ -1,0 +1,13 @@
+---
+# 예시 인벤토리(가명만). 실제 인벤토리는 -i로 넘기고 저장소에 커밋하지 않는다.
+# 주소·포트·계정·버킷은 OpenBao 문서와 환경 변수가 정한다. 여기에는 관리번호(가명)만 둔다.
+all:
+  children:
+    cisco_switches:
+      hosts:
+        sw-demo-1: {}
+        sw-demo-2: {}
+    fortigate_firewalls:
+      hosts:
+        fw-demo-1: {}
+        fw-demo-2: {}
