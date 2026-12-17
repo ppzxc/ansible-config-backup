@@ -1,0 +1,32 @@
+---
+argument_specs:
+  main:
+    short_description: Back up Cisco IOS running configurations to RustFS
+    options:
+      cisco_backup_timeout:
+        type: int
+        default: 60
+      cisco_backup_no_log:
+        type: bool
+        default: true
+      cisco_backup_endpoint_preference:
+        type: list
+        default: [ssh, telnet]
+      cisco_backup_collector:
+        type: str
+        default: "{{ role_path }}/files/cisco_cli_collector.py"
+      cisco_backup_s3_validate_certs:
+        type: bool
+        default: true
+      cisco_backup_timestamp:
+        type: str
+        default: ""
+      cisco_backup_ssh_kex_algorithms:
+        type: list
+        default: [diffie-hellman-group1-sha1, diffie-hellman-group14-sha1, diffie-hellman-group-exchange-sha1, diffie-hellman-group-exchange-sha256]
+      cisco_backup_ssh_host_key_algorithms:
+        type: list
+        default: [ssh-rsa, ssh-dss]
+      cisco_backup_ssh_ciphers:
+        type: list
+        default: [aes128-cbc, 3des-cbc, aes192-cbc, aes256-cbc]

@@ -1,0 +1,20 @@
+---
+# Public role defaults. Connection and storage values come from OpenBao or ENV.
+cisco_backup_timeout: 60
+# Hide collector output because it contains the device running configuration. Override per host only for controlled diagnostics.
+cisco_backup_no_log: true
+# Endpoint preference: the first registered preference is used and failure does not fall over to another endpoint.
+cisco_backup_endpoint_preference: [ssh, telnet]
+# Collector path (tests inject a stub).
+cisco_backup_collector: "{{ role_path }}/files/cisco_cli_collector.py"
+cisco_backup_s3_validate_certs: true
+# Tests inject a fixed timestamp to stay deterministic; empty means current controller time.
+cisco_backup_timestamp: ""
+# Legacy Cisco IOS SSH algorithm compatibility defaults; override per host if needed.
+cisco_backup_ssh_kex_algorithms:
+  - diffie-hellman-group1-sha1
+  - diffie-hellman-group14-sha1
+  - diffie-hellman-group-exchange-sha1
+  - diffie-hellman-group-exchange-sha256
+cisco_backup_ssh_host_key_algorithms: [ssh-rsa, ssh-dss]
+cisco_backup_ssh_ciphers: [aes128-cbc, 3des-cbc, aes192-cbc, aes256-cbc]

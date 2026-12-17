@@ -1,0 +1,17 @@
+---
+# OpenBao documents and required keys read by this role.
+cisco_backup_openbao_required:
+  "inventory/assets/+/endpoints": []
+  "secrets/assets/+/credentials/+": [password]
+  "inventory/services/rustfs": [url]
+  "inventory/config/config_backup": [bucket]
+  "secrets/services/rustfs/config_backup": [access_key, secret_key]
+
+# Derived values come from the resolved connection and are never logged.
+_cisco_login: "{{ cisco_backup_connection.login }}"
+_cisco_hop: "{{ (cisco_backup_connection.via | first) if (cisco_backup_connection.via | length > 0) else {} }}"
+_cisco_enable_password: "{{ cisco_backup_connection.become.password | default(_cisco_login.password, true) }}"
+_cisco_algorithm_args: >-
+  --kex {{ cisco_backup_ssh_kex_algorithms | join(',') }}
+  --host-key-algorithms {{ cisco_backup_ssh_host_key_algorithms | join(',') }}
+  --ciphers {{ cisco_backup_ssh_ciphers | join(',') }}

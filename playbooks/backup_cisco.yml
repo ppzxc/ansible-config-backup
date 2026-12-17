@@ -1,11 +1,22 @@
 ---
-# Cisco IOS switch configuration backup playbook. The role is added by the Cisco backup ticket.
+# Cisco IOS switch configuration backup playbook (docs/cisco_backup.md).
+# Connection details come from OpenBao; storage settings resolve ENV > OpenBao > inventory > default.
 - name: Backup Cisco IOS switches
   hosts: cisco_switches
   gather_facts: false
   connection: local
   become: false
-  tasks:
-    - name: Placeholder for the Cisco backup role
-      ansible.builtin.debug:
-        msg: "Cisco backup role is not wired yet."
+
+  pre_tasks:
+    - name: Acquire the OpenBao client token once for the whole play
+      ansible.builtin.set_fact:
+        _vault_token: >-
+          {{ lookup('ppzxc.configuration_backup.openbao_doc', '@token',
+                    config=configuration_backup_openbao | default({})) }}
+      run_once: true
+      check_mode: false
+      no_log: true
+
+  roles:
+    - role: ppzxc.configuration_backup.cisco_backup
+      tags: [cisco, backup, network]
