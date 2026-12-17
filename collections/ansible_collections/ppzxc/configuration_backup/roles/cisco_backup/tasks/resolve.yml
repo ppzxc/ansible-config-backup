@@ -1,0 +1,31 @@
+---
+# Resolve connection details from OpenBao (read-only). Secret-bearing lookup is no_log.
+- name: "[CISCO-008] Resolve the Endpoint, login Credential, enable and bastion hop from OpenBao"
+  ansible.builtin.set_fact:
+    cisco_backup_connection: >-
+      {{ lookup('ppzxc.configuration_backup.openbao_connection', inventory_hostname,
+                config=configuration_backup_openbao | default({}),
+                preference=cisco_backup_endpoint_preference,
+                token=_vault_token | default('')) }}
+  check_mode: false
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: "[CISCO-009] Assert the resolved connection is supported by the collector"
+  ansible.builtin.assert:
+    that:
+      - cisco_backup_connection.protocol in ['ssh', 'telnet']
+      - cisco_backup_connection.login.mode == 'password'
+      - cisco_backup_connection.login.username | default('') | length > 0
+      - cisco_backup_openbao_required['secrets/assets/+/credentials/+'] | difference(_cisco_login.keys() | list) | length == 0
+      - cisco_backup_connection.via | length <= 1
+      - cisco_backup_connection.via | length == 0 or cisco_backup_connection.protocol == 'ssh'
+      - cisco_backup_connection.via | length == 0 or _cisco_hop.protocol == 'ssh'
+      - cisco_backup_connection.become.method | default('enable') == 'enable'
+      - cisco_backup_connection.via | length == 0 or (_cisco_hop.login.mode == 'password' and _cisco_hop.login.username | default('') | length > 0)
+    fail_msg: >-
+      [CISCO-VIA] {{ inventory_hostname }}: unsupported connection. Password login, enable only, and one
+      password-authenticated ssh jump hop are supported. Values are never logged.
+  delegate_to: localhost
+  become: false
