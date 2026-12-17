@@ -17,8 +17,9 @@ Cisco·FortiGate 설정 백업 Ansible playbook 프로젝트. 먼저 `CONTEXT.md
 ```sh
 uv sync --all-groups
 uv run ansible-galaxy collection install -r collections/requirements.yml -p collections
-uv run pytest -m "not slow"
-uv run pytest
+uv run pytest -m "not slow" --cov
+uv run pytest --cov
 uv run ruff check .
 uv run ansible-lint --nocolor
+(cd collections/ansible_collections/ppzxc/configuration_backup && ../../../../.venv/bin/ansible-test sanity --venv)
 ```

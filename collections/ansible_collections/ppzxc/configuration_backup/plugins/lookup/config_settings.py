@@ -1,6 +1,23 @@
+# Copyright: Contributors to ppzxc/ansible-config-backup
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+
 """Resolve all backup settings from ENV > OpenBao > inventory > default."""
 
-from __future__ import annotations
+DOCUMENTATION = r"""
+name: config_settings
+author: ppzxc (@ppzxc)
+short_description: Resolve backup storage settings from ENV, OpenBao, inventory and defaults
+description:
+  - Returns C({values, sources}) for the backup settings. The lookup returns a dict with secret-bearing values, so the
+    calling task must set C(no_log true). Log only C(sources).
+options:
+  config:
+    description: C(configuration_backup_openbao) OpenBao config block (no credentials).
+    type: dict
+  token:
+    description: OpenBao token obtained once per play.
+    type: str
+"""
 
 import os
 from collections.abc import Mapping
@@ -20,22 +37,6 @@ from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.setting
     resolve_settings,
     values_only,
 )
-
-DOCUMENTATION = r"""
-name: config_settings
-author: ppzxc
-short_description: Resolve backup storage settings from ENV, OpenBao, inventory and defaults
-description:
-  - Returns C({values, sources}) for the backup settings. The lookup returns a dict with secret-bearing values, so the
-    calling task must set C(no_log true). Log only C(sources).
-options:
-  config:
-    description: C(configuration_backup_openbao) OpenBao config block (no credentials).
-    type: dict
-  token:
-    description: OpenBao token obtained once per play.
-    type: str
-"""
 
 display = Display()
 
