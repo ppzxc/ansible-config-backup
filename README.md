@@ -16,15 +16,28 @@ uv run ansible-playbook -i inventory/hosts.yml.example playbooks/backup_fortigat
 uv run ansible-playbook -i inventory/hosts.yml.example playbooks/backup_cisco.yml --syntax-check
 ```
 
-운영 설정과 전환 절차는 [docs/fortigate_backup.md](docs/fortigate_backup.md), [docs/cisco_backup.md](docs/cisco_backup.md),
-[docs/semaphore-setup.md](docs/semaphore-setup.md)에 있다. 공통 저장소·설정 규칙은
-[docs/spec/storage.md](docs/spec/storage.md)다.
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [docs/fortigate_backup.md](docs/fortigate_backup.md) | FortiGate 접속·RustFS 저장·변경 감지·알림 스펙(FGBK-001~022) |
+| [docs/cisco_backup.md](docs/cisco_backup.md) | Cisco 접속·수집기·RustFS 저장 스펙(CISCO-001~009) |
+| [docs/spec/storage.md](docs/spec/storage.md) | 공통 저장소·키 배치·설정 해석·이관 규칙(STO-001~005) |
+| [docs/semaphore-setup.md](docs/semaphore-setup.md) | OpenBao/RustFS 준비, Semaphore 템플릿, 이관, 병행 대조, 예약 전환, 삭제 순서 |
+| [docs/runbooks/alerts.md](docs/runbooks/alerts.md) | `fortigate-config-change` 대응 런북 |
+| [docs/adr/0001-split-configuration-backup-from-infra-automation.md](docs/adr/0001-split-configuration-backup-from-infra-automation.md) | 분리 이유·범위·의도된 이탈 |
+| [docs/adr/0002-rustfs-storage-and-settings-order.md](docs/adr/0002-rustfs-storage-and-settings-order.md) | RustFS 주 저장소·설정 우선순위·이관 결정 |
+| [CONTEXT.md](CONTEXT.md) · [AGENTS.md](AGENTS.md) | 용어와 개발 규칙 |
+
+기존 백업 파일 이관은 [docs/semaphore-setup.md](docs/semaphore-setup.md) 3절과
+`playbooks/migrate_backup_files.yml`을 따른다. 운영 값은 공개 저장소에 쓰지 않는다.
 
 ## 구조
 
 ```
 playbooks/backup_cisco.yml              Cisco 백업 플레이북
 playbooks/backup_fortigate.yml          FortiGate 백업 플레이북
+playbooks/migrate_backup_files.yml      기존 백업 파일 일회성 이관(dry-run 지원)
 collections/ansible_collections/ppzxc/configuration_backup/
   plugins/module_utils/                 순수 Python: 설정 해석·키 규칙·비교·알림
   plugins/lookup/                       OpenBao 읽기와 설정 해석 lookup

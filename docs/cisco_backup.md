@@ -47,6 +47,22 @@
 | `CISCO-008` | `Resolve the Endpoint, login Credential, enable and bastion hop from OpenBao` | `ansible.builtin.set_fact` | 순수 조회, `no_log`, `openbao_connection` lookup |
 | `CISCO-009` | `Assert the resolved connection is supported by the collector` | `ansible.builtin.assert` | 읽기 전용, 위반 시 수집 전에 `CISCO-VIA` |
 
+## 설정과 운영
+
+- **설정 해석**: 비접속 설정은 `ENV > OPENBAO > INVENTORY > 기본값` 순서다. 환경 변수는 `CONFIG_BACKUP_*`이고
+  OpenBao 문서는 `inventory/services/rustfs`, `inventory/config/config_backup`(bucket·cisco_prefix·retention_days),
+  `secrets/services/rustfs/config_backup`(access_key·secret_key)다. 비밀 키는 환경 변수 또는 OpenBao에만 두고
+  인벤토리에 두면 실패한다.
+- **접속 문서**: `inventory/assets/<관리번호>/endpoints`와
+  `secrets/assets/<관리번호>/credentials/<이름>`만 읽는다. 플레이당 OpenBao AppRole 로그인은 한 번이다.
+- **역할 변수**: `cisco_backup_timeout`(기본 60), `cisco_backup_no_log`(기본 true),
+  `cisco_backup_endpoint_preference`(기본 `[ssh, telnet]`), `cisco_backup_collector`(테스트 주입),
+  `cisco_backup_s3_validate_certs`(기본 true), `cisco_backup_ssh_kex_algorithms`,
+  `cisco_backup_ssh_host_key_algorithms`, `cisco_backup_ssh_ciphers`. 시각은 테스트가
+  `cisco_backup_timestamp`로 주입할 수 있다.
+- **Semaphore**: [docs/semaphore-setup.md](semaphore-setup.md)의 Cisco 템플릿(매일 03:00)을 쓴다. 한 장비만 다시
+  돌릴 때는 `--limit <관리번호>`를 쓴다.
+
 ## 테스트
 
 - `tests/test_cisco_backup.py`의 `pytest`가 정적 구조와 실제 `ansible-playbook` 실행을 검증한다. 가짜 OpenBao·가짜 RustFS와
