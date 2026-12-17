@@ -14,6 +14,7 @@ dev = [
   "PyYAML==6.0.3",
   "pytest==9.0.2",
   "pytest-xdist==3.8.0",
+  "pytest-cov>=7,<8",
   "pytest-timeout>=2.4,<3",
   "ruff>=0.14,<1",
   "mypy>=1.18,<2",
@@ -35,6 +36,14 @@ markers = [
 ]
 addopts = "-p no:cacheprovider --strict-markers"
 
+[tool.coverage.run]
+source = ["collections/ansible_collections/ppzxc/configuration_backup/plugins/module_utils"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"
@@ -46,6 +55,8 @@ ignore = ["PLR2004", "PLR0913", "RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLC0415"]
+# Ansible plugins keep DOCUMENTATION above imports.
+"collections/ansible_collections/ppzxc/configuration_backup/plugins/lookup/*.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.12"
