@@ -53,9 +53,10 @@ scripts/                                품질 게이트 스크립트
 ## 품질 게이트
 
 - 커밋 전(`lefthook install`): 시크릿 검사, 인프라 상세 검사, 3-Way Spec 검증, ruff, mypy, ansible-lint
-  production, 빠른 pytest.
-- PR(GitHub Actions): 정적 검사 전체와 전체 pytest(실제 `ansible-playbook` E2E 포함).
+  production, 빠른 pytest(`plugins/module_utils` 커버리지 80% 기준선 포함).
+- PR(GitHub Actions): 정적 검사 전체, `ansible-test sanity`, 전체 pytest(실제 `ansible-playbook` E2E 포함)와
+  커버리지 게이트.
 
 ## 라이선스
 
-GPL-3.0-or-later
+GPL-3.0-or-later ([LICENSE](LICENSE))

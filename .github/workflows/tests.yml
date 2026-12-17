@@ -43,6 +43,10 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run ansible-lint --nocolor
+      - name: ansible-test sanity
+        working-directory: collections/ansible_collections/ppzxc/configuration_backup
+        run: |
+          "$GITHUB_WORKSPACE/.venv/bin/ansible-test" sanity --venv
   pytest:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -53,4 +57,4 @@ jobs:
           enable-cache: true
       - run: uv sync
       - run: uv run ansible-galaxy collection install -r collections/requirements.yml -p collections
-      - run: uv run pytest -n 4 --timeout=900 --durations=10
+      - run: uv run pytest -n 4 --timeout=900 --durations=10 --cov --cov-report=term-missing
