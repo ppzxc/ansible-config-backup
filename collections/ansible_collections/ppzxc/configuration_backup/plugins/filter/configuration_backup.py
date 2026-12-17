@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ansible.errors import AnsibleFilterError
-from ansible_collections.ppzxc.configuration_backup.plugins.module_utils import storage
+from ansible_collections.ppzxc.configuration_backup.plugins.module_utils import fortigate_config_drift, storage
 
 
 def normalize_member(raw: Any) -> str:
@@ -63,6 +63,41 @@ def expired_object_keys(
         )
     except (storage.StorageError, TypeError, ValueError) as exc:
         raise AnsibleFilterError(str(exc)) from exc
+
+
+def object_member(key: Any) -> str:
+    try:
+        return str(storage.parse_object_basename(key).get("member", ""))
+    except storage.StorageError as exc:
+        raise AnsibleFilterError(str(exc)) from exc
+
+
+def fortigate_config_changes(current: Any, previous: Any, member_changed: bool = False) -> list[str]:
+    return fortigate_config_drift.fortigate_config_changes(current, previous, bool(member_changed))
+
+
+def fortigate_alert_text(
+    device: str,
+    member: str,
+    previous_member: str,
+    member_changed: bool,
+    previous_key: str,
+    changes: Sequence[str],
+    runbook_url: str,
+    max_items: int = 20,
+    discovered_at: str = "",
+) -> str:
+    return fortigate_config_drift.fortigate_alert_text(
+        device=device,
+        member=member,
+        previous_member=previous_member,
+        member_changed=bool(member_changed),
+        previous_key=previous_key,
+        changes=list(changes),
+        runbook_url=runbook_url,
+        max_items=int(max_items),
+        discovered_at=discovered_at,
+    )
 
 
 def migration_items(paths: Sequence[str], cisco_prefix: Any = "cisco/") -> list[dict[str, str]]:
@@ -143,6 +178,9 @@ class FilterModule:
             "object_timestamp": object_timestamp,
             "previous_object_key": previous_object_key,
             "expired_object_keys": expired_object_keys,
+            "object_member": object_member,
+            "fortigate_config_changes": fortigate_config_changes,
+            "fortigate_alert_text": fortigate_alert_text,
             "migration_items": migration_items,
             "migration_plan": migration_plan,
             "migration_verify_failures": migration_verify_failures,
