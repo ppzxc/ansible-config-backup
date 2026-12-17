@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Cisco IOS running-config collector (backup mode only).
 
 Collects running-config via direct SSH, direct Telnet, or one password-authenticated SSH jump hop.
@@ -333,8 +332,8 @@ def collect_telnet(host: str, port: int, user: str, password: str, enable_pass: 
 
     def recv_fn(t: float = 1.0) -> bytes:
         try:
-            r, _, _ = select.select([s], [], [], t)
-            if r:
+            ready, _unused_w, _unused_x = select.select([s], [], [], t)
+            if ready:
                 return s.recv(8192)
             return b""
         except Exception:
@@ -366,8 +365,8 @@ def collect_openssh_pty(
         os.write(master, data)
 
     def pty_recv(t: float = 0.5) -> bytes:
-        r, _, _ = select.select([master], [], [], t)
-        if r:
+        ready, _unused_w, _unused_x = select.select([master], [], [], t)
+        if ready:
             try:
                 return os.read(master, 8192)
             except OSError:
@@ -535,8 +534,8 @@ def collect_openssh_jump_interactive(
         os.write(master, data)
 
     def pty_recv(t: float = 0.5) -> bytes:
-        r, _, _ = select.select([master], [], [], t)
-        if r:
+        ready, _unused_w, _unused_x = select.select([master], [], [], t)
+        if ready:
             try:
                 return os.read(master, 8192)
             except OSError:
@@ -606,7 +605,8 @@ def collect_openssh_jump_interactive(
         else:
             ssh_cmd = (
                 f"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
-                f"-o KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256 "
+                f"-o KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,"
+                f"diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256 "
                 f"-o HostKeyAlgorithms=+ssh-rsa,ssh-dss "
                 f"-o Ciphers=+aes128-cbc,3des-cbc,aes192-cbc,aes256-cbc "
                 f"-l {target_user} {target_host}\n"
