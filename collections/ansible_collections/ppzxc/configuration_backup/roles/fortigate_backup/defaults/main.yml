@@ -10,3 +10,7 @@ fortigate_backup_scope: global
 fortigate_backup_timeout: 60
 # Tests inject a fixed timestamp to stay deterministic; empty means current controller time.
 fortigate_backup_timestamp: ""
+# Change alert (only when a change is detected). The webhook URL comes from OpenBao secrets/services/alert/notify.
+fortigate_backup_alert_max_items: 20
+fortigate_backup_alert_retry_delay: 3
+fortigate_backup_alert_runbook: "https://github.com/ppzxc/ansible-config-backup/blob/main/docs/runbooks/alerts.md#fortigate-config-change"

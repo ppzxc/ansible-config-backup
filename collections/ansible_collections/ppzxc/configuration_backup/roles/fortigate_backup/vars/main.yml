@@ -3,6 +3,10 @@
 fortigate_backup_openbao_required:
   "inventory/assets/+/endpoints": []
   "secrets/assets/+/credentials/+": [token]
+  "secrets/services/alert/notify": [url]
+  "inventory/services/rustfs": [url]
+  "inventory/config/config_backup": [bucket]
+  "secrets/services/rustfs/config_backup": [access_key, secret_key]
 
 # Derived values are computed at use time and never logged.
 _fgbk_address: "{{ fortigate_backup_connection.address }}"
