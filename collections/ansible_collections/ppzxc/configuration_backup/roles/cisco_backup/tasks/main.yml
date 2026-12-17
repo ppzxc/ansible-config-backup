@@ -1,0 +1,235 @@
+---
+# Cisco IOS switch configuration backup to RustFS (docs/cisco_backup.md).
+# All tasks run on the controller. Secret-bearing tasks are no_log.
+
+- name: Load backup storage settings
+  block:
+    - name: Load backup storage settings from ENV, OpenBao, inventory and defaults
+      ansible.builtin.set_fact:
+        _cisco_settings: >-
+          {{ lookup('ppzxc.configuration_backup.config_settings',
+                    config=configuration_backup_openbao | default({}),
+                    token=_vault_token | default('')) }}
+      check_mode: false
+      delegate_to: localhost
+      no_log: true
+  rescue:
+    - name: Report missing or unreadable backup storage settings
+      ansible.builtin.fail:
+        msg: >-
+          [CONFIG-BACKUP-STORAGE] {{ inventory_hostname }}: backup storage settings are unavailable
+          ({{ ansible_failed_result.msg | default('lookup failed') }}).
+
+- name: Assert the backup target identity
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname is match('^[A-Za-z0-9-]+$')
+      - cisco_backup_no_log in [true, false]
+      - cisco_backup_s3_validate_certs in [true, false]
+      - cisco_backup_timeout | string is match('^[0-9]+$')
+      - cisco_backup_timeout | int > 0
+    fail_msg: "[CISCO-TARGET] {{ inventory_hostname }}: invalid target identity or role settings."
+
+- name: Assert the backup storage settings
+  ansible.builtin.assert:
+    that:
+      - _cisco_settings.resolved.rustfs_url is match('^https?://[^/]+')
+      - _cisco_settings.resolved.bucket | length > 0
+      - _cisco_settings.resolved.rustfs_access_key | length > 0
+      - _cisco_settings.resolved.rustfs_secret_key | length > 0
+      - _cisco_settings.resolved.retention_days | string is match('^[0-9]+$')
+      - _cisco_settings.resolved.retention_days | int > 0
+    fail_msg: "[CONFIG-BACKUP-STORAGE] {{ inventory_hostname }}: RustFS storage settings are missing or invalid."
+
+- name: Show backup setting sources without values
+  ansible.builtin.debug:
+    msg: "Backup setting sources: {{ _cisco_settings.sources }}"
+
+- name: Derive the backup object key
+  vars:
+    _cisco_ts: "{{ cisco_backup_timestamp if cisco_backup_timestamp | length > 0 else now(fmt='%Y%m%dT%H%M%S') }}"
+  ansible.builtin.set_fact:
+    cisco_backup_timestamp_used: "{{ _cisco_ts }}"
+    cisco_backup_object_key: >-
+      {{ inventory_hostname
+         | ppzxc.configuration_backup.cisco_object_key(_cisco_ts, _cisco_settings.resolved.cisco_prefix) }}
+
+- name: "[CISCO-001] List the backup objects of this target from RustFS"
+  amazon.aws.s3_object_info:
+    bucket_name: "{{ _cisco_settings.resolved.bucket }}"
+    prefix: "{{ _cisco_settings.resolved.cisco_prefix }}{{ inventory_hostname }}/"
+    endpoint_url: "{{ _cisco_settings.resolved.rustfs_url }}"
+    access_key: "{{ _cisco_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _cisco_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _cisco_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ cisco_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _cisco_settings.resolved.rustfs_ca_file if (_cisco_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  register: _cisco_objects
+  no_log: true
+  check_mode: false
+  delegate_to: localhost
+
+- name: Resolve and validate the switch connection
+  ansible.builtin.include_tasks: resolve.yml
+
+- name: "[CISCO-002] Collect running configuration from Cisco IOS switch"
+  ansible.builtin.command: >-
+    python3 {{ cisco_backup_collector }}
+    --mode direct_ssh
+    --host {{ cisco_backup_connection.address | string | quote }}
+    --port {{ cisco_backup_connection.port | string | quote }}
+    --user {{ _cisco_login.username | string | quote }}
+    --timeout {{ cisco_backup_timeout | default(60) }}
+    {{ _cisco_algorithm_args }}
+  args:
+    stdin: >-
+      {{
+        {
+          "password": _cisco_login.password,
+          "enable_password": _cisco_enable_password
+        } | to_json
+      }}
+  register: cisco_config_direct_output
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  no_log: "{{ cisco_backup_no_log }}"
+  when:
+    - cisco_backup_connection.protocol == 'ssh'
+    - cisco_backup_connection.via | length == 0
+
+- name: "[CISCO-006] Collect running configuration via Telnet"
+  ansible.builtin.command: >-
+    python3 {{ cisco_backup_collector }}
+    --mode telnet
+    --host {{ cisco_backup_connection.address | string | quote }}
+    --port {{ cisco_backup_connection.port | string | quote }}
+    --user {{ _cisco_login.username | string | quote }}
+    --timeout {{ cisco_backup_timeout | default(60) }}
+  args:
+    stdin: >-
+      {{
+        {
+          "password": _cisco_login.password,
+          "enable_password": _cisco_enable_password
+        } | to_json
+      }}
+  register: cisco_config_telnet_output
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  no_log: "{{ cisco_backup_no_log }}"
+  when:
+    - cisco_backup_connection.protocol == 'telnet'
+    - cisco_backup_connection.via | length == 0
+
+- name: "[CISCO-007] Collect running configuration via Bastion jump session"
+  ansible.builtin.command: >-
+    python3 {{ cisco_backup_collector }}
+    --mode jump_ssh
+    --bastion-host {{ _cisco_hop.address | string | quote }}
+    --bastion-port {{ _cisco_hop.port | string | quote }}
+    --bastion-user {{ _cisco_hop.login.username | string | quote }}
+    --host {{ cisco_backup_connection.address | string | quote }}
+    --port {{ cisco_backup_connection.port | string | quote }}
+    --user {{ _cisco_login.username | string | quote }}
+    --timeout {{ cisco_backup_timeout | default(60) }}
+    {{ _cisco_algorithm_args }}
+  args:
+    stdin: >-
+      {{
+        {
+          "password": _cisco_login.password,
+          "enable_password": _cisco_enable_password,
+          "bastion_password": _cisco_hop.login.password
+        } | to_json
+      }}
+  register: cisco_config_jump_output
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  no_log: "{{ cisco_backup_no_log }}"
+  when: cisco_backup_connection.via | length > 0
+
+- name: Set unified collected configuration fact
+  ansible.builtin.set_fact:
+    cisco_running_config_raw: >-
+      {{
+        (cisco_config_direct_output.stdout | default(''))
+        or (cisco_config_telnet_output.stdout | default(''))
+        or (cisco_config_jump_output.stdout | default(''))
+      }}
+
+- name: "[CISCO-004] Verify configuration output validity"
+  vars:
+    _cisco_config_like: >-
+      {{ (cisco_running_config_raw | regex_search('(?m)^(Building configuration|Current configuration|version |hostname |!)')) is not none }}
+  ansible.builtin.assert:
+    that:
+      - cisco_running_config_raw is defined
+      - cisco_running_config_raw | length > 0
+      - "'% Invalid input detected' not in cisco_running_config_raw"
+      - "'% Ambiguous command' not in cisco_running_config_raw"
+      - "'% Incomplete command' not in cisco_running_config_raw"
+      - "'% Unknown command' not in cisco_running_config_raw"
+      - "'Authorization failed' not in cisco_running_config_raw"
+      - "'% Bad IP address' not in cisco_running_config_raw"
+      - _cisco_config_like | bool
+    fail_msg: "[CISCO-RESPONSE] {{ inventory_hostname }}: collected output is invalid or not a configuration. No object was saved."
+
+- name: "[CISCO-003] Save running configuration to RustFS without overwriting"
+  amazon.aws.s3_object:
+    mode: put
+    bucket: "{{ _cisco_settings.resolved.bucket }}"
+    object: "{{ cisco_backup_object_key }}"
+    content: "{{ cisco_running_config_raw }}"
+    overwrite: never
+    encrypt: false
+    permission: []
+    endpoint_url: "{{ _cisco_settings.resolved.rustfs_url }}"
+    access_key: "{{ _cisco_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _cisco_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _cisco_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ cisco_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _cisco_settings.resolved.rustfs_ca_file if (_cisco_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  no_log: true
+  check_mode: false
+  delegate_to: localhost
+  when: cisco_backup_object_key not in (_cisco_objects.s3_keys | default([]))
+
+- name: "[CISCO-005] Delete the expired backup objects of this target"
+  amazon.aws.s3_object:
+    mode: delobj
+    bucket: "{{ _cisco_settings.resolved.bucket }}"
+    object: "{{ item }}"
+    endpoint_url: "{{ _cisco_settings.resolved.rustfs_url }}"
+    access_key: "{{ _cisco_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _cisco_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _cisco_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ cisco_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _cisco_settings.resolved.rustfs_ca_file if (_cisco_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  loop: >-
+    {{ (_cisco_objects.s3_keys | default([]))
+       | ppzxc.configuration_backup.expired_object_keys(
+           cisco_backup_timestamp_used,
+           _cisco_settings.resolved.retention_days,
+           inventory_hostname,
+           'cisco',
+           _cisco_settings.resolved.cisco_prefix) }}
+  loop_control:
+    label: "{{ item }}"
+  no_log: true
+  check_mode: false
+  delegate_to: localhost

@@ -47,6 +47,11 @@ ignore = ["PLR2004", "PLR0913", "PLR0917", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLC0415"]
 "tests/fake_s3.py" = ["PLR0911"]
+# Cisco collector is a standalone script adapted from infra-automation; behavior is fixed by tests.
+"collections/ansible_collections/ppzxc/configuration_backup/roles/cisco_backup/files/cisco_cli_collector.py" = [
+  "RUF013", "E501", "PLR0917", "SIM105", "PLR0912", "PLR0915", "B904", "PLW1509", "E741", "PLC0415",
+  "PLR0911", "PLR0913",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -65,3 +70,7 @@ ignore_missing_imports = true
 module = ["tests.*"]
 disallow_untyped_defs = false
 disallow_any_generics = false
+
+[[tool.mypy.overrides]]
+module = ["cisco_cli_collector"]
+ignore_missing_imports = true

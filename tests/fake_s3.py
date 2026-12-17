@@ -28,6 +28,7 @@ class FakeS3:
         self.headers: list[dict[str, str]] = []
         self.errors: dict[str, int] = {}
         self.put_errors: dict[str, int] = {}
+        self.put_override: dict[str, bytes] = {}
         self.modified: dict[str, str] = {}
         s3 = self
 
@@ -166,7 +167,7 @@ class FakeS3:
                 if digest and digest != "UNSIGNED-PAYLOAD" and hashlib.sha256(body).hexdigest() != digest:
                     self._xml(400, b"XAmzContentSHA256Mismatch")
                     return
-                s3.objects[key] = body
+                s3.objects[key] = s3.put_override.get(key, body)
                 self._send(
                     200,
                     headers={"ETag": f'"{hashlib.md5(body, usedforsecurity=False).hexdigest()}"'},
