@@ -1,0 +1,321 @@
+---
+# One-time migration of existing Cisco/FortiGate backup files to the final RustFS key layout.
+# Usage:
+#   ansible-playbook -i inventory/hosts.yml playbooks/migrate_backup_files.yml \
+#     -e migration_source_dir=/abs/restored/backup/dir -e migration_dry_run=true
+# Source files are read only and never modified. Dry-run shows target, skipped and conflict keys.
+- name: Migrate existing backup files to RustFS
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  become: false
+  vars:
+    migration_dry_run: false
+
+  pre_tasks:
+    - name: Acquire the OpenBao client token once for the whole play
+      ansible.builtin.set_fact:
+        _vault_token: >-
+          {{ lookup('ppzxc.configuration_backup.openbao_doc', '@token',
+                    config=configuration_backup_openbao | default({})) }}
+      run_once: true
+      check_mode: false
+      no_log: true
+
+  tasks:
+    - name: Resolve migration source directories
+      ansible.builtin.set_fact:
+        _mig_dirs: >-
+          {{ migration_source_dirs if migration_source_dirs is defined
+             else ([migration_source_dir] if migration_source_dir is defined else []) }}
+
+    - name: Assert source directories are non-empty and absolute
+      ansible.builtin.assert:
+        that:
+          - _mig_dirs is not string
+          - _mig_dirs | length > 0
+        fail_msg: "[CONFIG-BACKUP-MIGRATION] migration_source_dir or migration_source_dirs is required."
+
+    - name: Validate each source directory is an absolute path
+      ansible.builtin.assert:
+        that:
+          - item is match('^/')
+        fail_msg: "[CONFIG-BACKUP-MIGRATION] every source directory must be an absolute path."
+      loop: "{{ _mig_dirs }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Stat source directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ _mig_dirs }}"
+      loop_control:
+        label: "{{ item }}"
+      register: _mig_dir_stats
+
+    - name: Assert each source directory exists and is a directory
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir | default(false)
+        fail_msg: "[CONFIG-BACKUP-MIGRATION] a source directory does not exist or is not a directory."
+      loop: "{{ _mig_dir_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Load backup storage settings
+      block:
+        - name: Load backup storage settings from ENV, OpenBao, inventory and defaults
+          ansible.builtin.set_fact:
+            _mig_settings: >-
+              {{ lookup('ppzxc.configuration_backup.config_settings',
+                        config=configuration_backup_openbao | default({}),
+                        token=_vault_token | default('')) }}
+          check_mode: false
+          delegate_to: localhost
+          no_log: true
+      rescue:
+        - name: Report missing or unreadable backup storage settings
+          ansible.builtin.fail:
+            msg: "[CONFIG-BACKUP-STORAGE] backup storage settings are unavailable."
+
+    - name: Assert the backup storage settings
+      ansible.builtin.assert:
+        that:
+          - _mig_settings.resolved.rustfs_url is match('^https?://[^/]+')
+          - _mig_settings.resolved.bucket | length > 0
+          - _mig_settings.resolved.rustfs_access_key | length > 0
+          - _mig_settings.resolved.rustfs_secret_key | length > 0
+        fail_msg: "[CONFIG-BACKUP-STORAGE] RustFS storage settings are missing or invalid."
+
+    - name: Find existing backup files in the source directories
+      ansible.builtin.find:
+        paths: "{{ _mig_dirs }}"
+        patterns: ["*.conf", "*.txt"]
+        file_type: file
+        recurse: true
+        hidden: false
+      register: _mig_found
+
+    - name: Build source items with target keys
+      ansible.builtin.set_fact:
+        _mig_items: >-
+          {{ _mig_found.files | map(attribute='path') | list
+             | ppzxc.configuration_backup.migration_items(_mig_settings.resolved.cisco_prefix) }}
+
+    - name: Measure source files with SHA-256
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+      loop: "{{ _mig_items }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: _mig_stats
+
+    - name: List existing RustFS objects
+      block:
+        - name: List the bucket objects before planning
+          amazon.aws.s3_object_info:
+            bucket_name: "{{ _mig_settings.resolved.bucket }}"
+            endpoint_url: "{{ _mig_settings.resolved.rustfs_url }}"
+            access_key: "{{ _mig_settings.resolved.rustfs_access_key }}"
+            secret_key: "{{ _mig_settings.resolved.rustfs_secret_key }}"
+            region: "{{ _mig_settings.resolved.rustfs_region }}"
+            validate_certs: "{{ migration_s3_validate_certs | default(true) }}"
+            aws_ca_bundle: "{{ _mig_settings.resolved.rustfs_ca_file if (_mig_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+            aws_config:
+              signature_version: s3v4
+              s3:
+                addressing_style: path
+          register: _mig_remote
+          no_log: true
+          check_mode: false
+          delegate_to: localhost
+      rescue:
+        - name: Report that the RustFS bucket could not be listed
+          ansible.builtin.fail:
+            msg: "[CONFIG-BACKUP-STORAGE] RustFS bucket could not be listed."
+
+    - name: Find source target keys that already exist in RustFS
+      ansible.builtin.set_fact:
+        _mig_target_keys: "{{ _mig_items | map(attribute='target_key') | list }}"
+        _mig_remote_keys: "{{ _mig_remote.s3_keys | default([]) }}"
+
+    - name: Compute overlapping existing objects
+      ansible.builtin.set_fact:
+        _mig_overlap_keys: "{{ (_mig_target_keys | unique | intersect(_mig_remote_keys)) | sort }}"
+
+    - name: Read overlapping existing objects for comparison
+      amazon.aws.s3_object:
+        mode: getstr
+        bucket: "{{ _mig_settings.resolved.bucket }}"
+        object: "{{ item }}"
+        endpoint_url: "{{ _mig_settings.resolved.rustfs_url }}"
+        access_key: "{{ _mig_settings.resolved.rustfs_access_key }}"
+        secret_key: "{{ _mig_settings.resolved.rustfs_secret_key }}"
+        region: "{{ _mig_settings.resolved.rustfs_region }}"
+        validate_certs: "{{ migration_s3_validate_certs | default(true) }}"
+        aws_ca_bundle: "{{ _mig_settings.resolved.rustfs_ca_file if (_mig_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+        aws_config:
+          signature_version: s3v4
+          s3:
+            addressing_style: path
+      loop: "{{ _mig_overlap_keys }}"
+      loop_control:
+        label: "{{ item }}"
+      register: _mig_overlap_reads
+      no_log: true
+      check_mode: false
+      delegate_to: localhost
+
+    - name: Build the migration plan
+      ansible.builtin.set_fact:
+        _mig_plan: >-
+          {{ _mig_items
+             | ppzxc.configuration_backup.migration_plan(
+                 _mig_stats.results,
+                 _mig_remote_keys,
+                 _mig_overlap_reads.results | default([])) }}
+
+    - name: Build the migration plan summary
+      ansible.builtin.set_fact:
+        _mig_summary:
+          dry_run: "{{ migration_dry_run | bool }}"
+          source_count: "{{ _mig_plan.source_count }}"
+          upload_count: "{{ _mig_plan.upload_count }}"
+          skipped_count: "{{ _mig_plan.skipped_count }}"
+          conflict_count: "{{ _mig_plan.conflict_count }}"
+          duplicate_count: "{{ _mig_plan.duplicate_count }}"
+          upload_keys: "{{ _mig_plan.uploads | map(attribute='target_key') | list }}"
+          skipped_keys: "{{ _mig_plan.skipped | map(attribute='target_key') | list }}"
+          conflict_keys: "{{ _mig_plan.conflicts | map(attribute='target_key') | list }}"
+          duplicate_keys: "{{ _mig_plan.duplicates }}"
+
+    - name: Show the migration plan
+      ansible.builtin.debug:
+        msg: "{{ _mig_summary | to_nice_json }}"
+
+    - name: Write the migration plan summary report when requested
+      ansible.builtin.copy:
+        content: "{{ _mig_summary | to_nice_json }}\n"
+        dest: "{{ migration_report_path }}"
+        mode: "0600"
+      when: migration_report_path is defined and migration_report_path | length > 0
+      delegate_to: localhost
+
+    - name: Stop after showing the dry-run plan
+      ansible.builtin.meta: end_play
+      when: migration_dry_run | bool
+
+    - name: Refuse migration when conflicting or duplicate target keys exist
+      ansible.builtin.assert:
+        that:
+          - _mig_plan.conflict_count | int == 0
+          - _mig_plan.duplicate_count | int == 0
+        fail_msg: "[CONFIG-BACKUP-MIGRATION] conflicting or duplicate target keys found; no object was uploaded."
+        quiet: true
+
+    - name: Upload new source files to RustFS without overwriting
+      amazon.aws.s3_object:
+        mode: put
+        bucket: "{{ _mig_settings.resolved.bucket }}"
+        object: "{{ item.target_key }}"
+        src: "{{ item.path }}"
+        overwrite: never
+        encrypt: false
+        permission: []
+        endpoint_url: "{{ _mig_settings.resolved.rustfs_url }}"
+        access_key: "{{ _mig_settings.resolved.rustfs_access_key }}"
+        secret_key: "{{ _mig_settings.resolved.rustfs_secret_key }}"
+        region: "{{ _mig_settings.resolved.rustfs_region }}"
+        validate_certs: "{{ migration_s3_validate_certs | default(true) }}"
+        aws_ca_bundle: "{{ _mig_settings.resolved.rustfs_ca_file if (_mig_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+        aws_config:
+          signature_version: s3v4
+          s3:
+            addressing_style: path
+      loop: "{{ _mig_plan.uploads }}"
+      loop_control:
+        label: "{{ item.target_key }}"
+      no_log: true
+      check_mode: false
+      delegate_to: localhost
+      when: _mig_plan.uploads | length > 0
+
+    - name: List RustFS objects after the upload
+      amazon.aws.s3_object_info:
+        bucket_name: "{{ _mig_settings.resolved.bucket }}"
+        endpoint_url: "{{ _mig_settings.resolved.rustfs_url }}"
+        access_key: "{{ _mig_settings.resolved.rustfs_access_key }}"
+        secret_key: "{{ _mig_settings.resolved.rustfs_secret_key }}"
+        region: "{{ _mig_settings.resolved.rustfs_region }}"
+        validate_certs: "{{ migration_s3_validate_certs | default(true) }}"
+        aws_ca_bundle: "{{ _mig_settings.resolved.rustfs_ca_file if (_mig_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+        aws_config:
+          signature_version: s3v4
+          s3:
+            addressing_style: path
+      register: _mig_remote_after
+      no_log: true
+      check_mode: false
+      delegate_to: localhost
+      when: _mig_plan.uploads | length > 0
+
+    - name: Compute missing uploaded objects
+      ansible.builtin.set_fact:
+        _mig_missing_keys: >-
+          {{ (_mig_plan.uploads | map(attribute='target_key') | list)
+             | difference(_mig_remote_after.s3_keys | default([])) }}
+      when: _mig_plan.uploads | length > 0
+
+    - name: Assert uploaded objects are present and count matches
+      ansible.builtin.assert:
+        that:
+          - _mig_missing_keys | length == 0
+          - ((_mig_remote_after.s3_keys | default([])) | length) - (_mig_remote_keys | length) == (_mig_plan.uploads | length)
+        fail_msg: "[CONFIG-BACKUP-MIGRATION] uploaded object count or presence mismatch."
+        quiet: true
+      when: _mig_plan.uploads | length > 0
+
+    - name: Read uploaded objects back for SHA-256 verification
+      amazon.aws.s3_object:
+        mode: getstr
+        bucket: "{{ _mig_settings.resolved.bucket }}"
+        object: "{{ item.target_key }}"
+        endpoint_url: "{{ _mig_settings.resolved.rustfs_url }}"
+        access_key: "{{ _mig_settings.resolved.rustfs_access_key }}"
+        secret_key: "{{ _mig_settings.resolved.rustfs_secret_key }}"
+        region: "{{ _mig_settings.resolved.rustfs_region }}"
+        validate_certs: "{{ migration_s3_validate_certs | default(true) }}"
+        aws_ca_bundle: "{{ _mig_settings.resolved.rustfs_ca_file if (_mig_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+        aws_config:
+          signature_version: s3v4
+          s3:
+            addressing_style: path
+      loop: "{{ _mig_plan.uploads }}"
+      loop_control:
+        label: "{{ item.target_key }}"
+      register: _mig_verify_reads
+      no_log: true
+      check_mode: false
+      delegate_to: localhost
+      when: _mig_plan.uploads | length > 0
+
+    - name: Compute uploaded object SHA-256 mismatches
+      ansible.builtin.set_fact:
+        _mig_verify_failures: >-
+          {{ _mig_plan.uploads
+             | ppzxc.configuration_backup.migration_verify_failures(
+                 _mig_stats.results,
+                 _mig_verify_reads.results | default([])) }}
+      when: _mig_plan.uploads | length > 0
+
+    - name: Assert uploaded object SHA-256 matches the source files
+      ansible.builtin.assert:
+        that:
+          - _mig_verify_failures | length == 0
+        fail_msg: >-
+          [CONFIG-BACKUP-MIGRATION] uploaded object content mismatch:
+          {{ _mig_verify_failures | join(', ') }}
+        quiet: true
+      when: _mig_plan.uploads | length > 0
