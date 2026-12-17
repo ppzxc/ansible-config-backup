@@ -1,11 +1,22 @@
 ---
-# FortiGate firewall configuration backup playbook. The role is added by the FortiGate backup ticket.
+# FortiGate firewall configuration backup playbook (docs/fortigate_backup.md).
+# Connection details and API token come from OpenBao; storage settings resolve ENV > OpenBao > inventory > default.
 - name: Backup FortiGate firewall configuration
   hosts: fortigate_firewalls
   gather_facts: false
   connection: local
   become: false
-  tasks:
-    - name: Placeholder for the FortiGate backup role
-      ansible.builtin.debug:
-        msg: "FortiGate backup role is not wired yet."
+
+  pre_tasks:
+    - name: Acquire the OpenBao client token once for the whole play
+      ansible.builtin.set_fact:
+        _vault_token: >-
+          {{ lookup('ppzxc.configuration_backup.openbao_doc', '@token',
+                    config=configuration_backup_openbao | default({})) }}
+      run_once: true
+      check_mode: false
+      no_log: true
+
+  roles:
+    - role: ppzxc.configuration_backup.fortigate_backup
+      tags: [fortigate, backup, network]

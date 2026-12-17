@@ -1,0 +1,43 @@
+---
+argument_specs:
+  main:
+    short_description: Back up FortiGate configuration objects to RustFS
+    options:
+      fortigate_device:
+        type: str
+        default: "{{ inventory_hostname }}"
+        description: Target device identity used in the object key.
+      fortigate_backup_member_source:
+        type: str
+        default: hostname
+        choices: [hostname, serial]
+      fortigate_backup_endpoint_preference:
+        type: list
+        default: [https]
+      fortigate_backup_scheme:
+        type: str
+        default: https
+      fortigate_backup_validate_certs:
+        type: bool
+        default: true
+      fortigate_backup_s3_validate_certs:
+        type: bool
+        default: true
+      fortigate_backup_scope:
+        type: str
+        default: global
+      fortigate_backup_timeout:
+        type: int
+        default: 60
+      fortigate_backup_timestamp:
+        type: str
+        default: ""
+      fortigate_backup_alert_max_items:
+        type: int
+        default: 20
+      fortigate_backup_alert_retry_delay:
+        type: int
+        default: 3
+      fortigate_backup_alert_runbook:
+        type: str
+        default: "https://github.com/ppzxc/ansible-config-backup/blob/main/docs/runbooks/alerts.md#fortigate-config-change"

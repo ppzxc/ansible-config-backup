@@ -1,10 +1,9 @@
-"""로컬 가짜 S3(경로 방식) — ref tests/test_host_audit_log_review_sign.py의 ``_S3``를 옮기고 목록 조회를 더했다.
+"""Local fake path-style S3 server for tests.
 
-- PUT: ``x-amz-content-sha256``과 본문 SHA-256이 같을 때만 200(아니면 400). ``put_errors[key]``면 그 상태 코드.
-- GET 객체: 있으면 200, 없으면 404. ``errors[key]``면 그 상태 코드.
-- GET 버킷(``?list-type=2``): ListObjectsV2 XML. ``prefix``, ``max-keys``, ``continuation-token``을 따른다.
-- 서명이 없는 요청(Authorization 없음)은 403.
-테스트는 ``requests``(메서드, 키)와 ``objects``(키 → 바이트), ``headers``(키 → 마지막 요청 헤더)를 본다.
+Supports the operations used by ``amazon.aws.s3_object`` / ``s3_object_info``:
+PUT/GET/DELETE/HEAD objects, HEAD bucket, list-objects-v2 with continuation, bucket location and
+ownership controls, empty object tagging. Requests without an AWS4-HMAC-SHA256 Authorization
+header are rejected with 403. PUT bodies must match ``x-amz-content-sha256``.
 """
 
 from __future__ import annotations
@@ -16,19 +15,20 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 from xml.sax.saxutils import escape
 
-BUCKET = "vulnerability"
+BUCKET = "config-backup-test"
 DEFAULT_MODIFIED = "2026-10-01T00:00:00.000Z"
 
 
 class FakeS3:
     def __init__(self, bucket: str = BUCKET) -> None:
         self.bucket = bucket
+        self.exists = True
         self.objects: dict[str, bytes] = {}
         self.requests: list[tuple[str, str]] = []
-        self.headers: dict[str, dict[str, str]] = {}
+        self.headers: list[dict[str, str]] = []
         self.errors: dict[str, int] = {}
         self.put_errors: dict[str, int] = {}
-        self.modified: dict[str, str] = {}  # 키 → 목록의 LastModified(없으면 DEFAULT_MODIFIED)
+        self.modified: dict[str, str] = {}
         s3 = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -36,49 +36,141 @@ class FakeS3:
                 parts = urlsplit(self.path)
                 path = unquote(parts.path)
                 root = f"/{s3.bucket}"
-                key = path[len(root) + 1 :] if path.startswith(root + "/") else ("" if path == root else path)
+                if path == root:
+                    key = ""
+                elif path.startswith(root + "/"):
+                    key = path[len(root) + 1 :]
+                else:
+                    key = path.lstrip("/")
                 return key, parse_qs(parts.query, keep_blank_values=True)
 
-            def _send(self, status: int, body: bytes = b"") -> None:
+            def _send(self, status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
                 self.send_response(status)
-                self.send_header("Content-Length", str(len(body)))
+                out = dict(headers or {})
+                out.setdefault("Content-Length", str(len(body)))
+                for name, value in out.items():
+                    self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(body)
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _xml(self, status: int, body: bytes) -> None:
+                self._send(status, body, {"Content-Type": "application/xml"})
 
             def _signed(self, key: str, method: str) -> bool:
                 s3.requests.append((method, key))
-                s3.headers[key] = {k.lower(): v for k, v in self.headers.items()}
+                s3.headers.append({k.lower(): v for k, v in self.headers.items()})
                 if not (self.headers.get("Authorization") or "").startswith("AWS4-HMAC-SHA256 Credential="):
-                    self._send(403, b"<Error><Code>AccessDenied</Code></Error>")
+                    self._xml(403, b"<Error><Code>AccessDenied</Code></Error>")
                     return False
                 return True
+
+            def _bucket_ok(self) -> bool:
+                if s3.exists:
+                    return True
+                self._xml(404, b"<Error><Code>NoSuchBucket</Code></Error>")
+                return False
+
+            def do_HEAD(self) -> None:
+                key, _ = self._split()
+                if not self._signed(key, "HEAD"):
+                    return
+                if key == "":
+                    if self._bucket_ok():
+                        self._send(200)
+                    return
+                body = s3.objects.get(key)
+                if body is None:
+                    self._xml(404, b"<Error><Code>NoSuchKey</Code></Error>")
+                    return
+                self._send(
+                    200,
+                    headers={
+                        "Content-Length": str(len(body)),
+                        "ETag": f'"{hashlib.md5(body, usedforsecurity=False).hexdigest()}"',
+                    },
+                )
+
+            def do_DELETE(self) -> None:
+                key, _ = self._split()
+                if not self._signed(key, "DELETE"):
+                    return
+                if not self._bucket_ok():
+                    return
+                if key in s3.errors:
+                    self._xml(s3.errors[key], b"<Error/>")
+                    return
+                s3.objects.pop(key, None)
+                self._send(204)
 
             def do_GET(self) -> None:
                 key, query = self._split()
                 if not self._signed(key, "GET"):
                     return
+                if not self._bucket_ok():
+                    return
                 if key == "" and query.get("list-type") == ["2"]:
-                    self._send(200, s3.list_xml(query))
+                    self._xml(200, s3.list_xml(query))
+                    return
+                if key == "" and query.get("location") is not None:
+                    self._xml(
+                        200, b'<?xml version="1.0" encoding="UTF-8"?><LocationConstraint>us-east-1</LocationConstraint>'
+                    )
+                    return
+                if key == "" and query.get("ownershipControls") is not None:
+                    self._xml(
+                        200,
+                        b'<?xml version="1.0" encoding="UTF-8"?><OwnershipControls xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                        b"<Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>",
+                    )
+                    return
+                if "tagging" in query:
+                    if key not in s3.objects:
+                        self._xml(404, b"<Error><Code>NoSuchKey</Code></Error>")
+                        return
+                    self._xml(
+                        200,
+                        b'<?xml version="1.0" encoding="UTF-8"?><Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet/></Tagging>',
+                    )
                     return
                 if key in s3.errors:
-                    self._send(s3.errors[key], b"<Error/>")
+                    self._xml(s3.errors[key], b"<Error/>")
                     return
                 body = s3.objects.get(key)
-                self._send(200 if body is not None else 404, body or b"")
+                if body is None:
+                    self._xml(404, b"<Error><Code>NoSuchKey</Code></Error>")
+                    return
+                self._send(
+                    200,
+                    body,
+                    {
+                        "ETag": f'"{hashlib.md5(body, usedforsecurity=False).hexdigest()}"',
+                        "Content-Type": "application/octet-stream",
+                    },
+                )
 
             def do_PUT(self) -> None:
-                key, _ = self._split()
+                key, query = self._split()
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if not self._signed(key, "PUT"):
                     return
-                if key in s3.put_errors:
-                    self._send(s3.put_errors[key], b"<Error/>")
+                if not self._bucket_ok():
                     return
-                if hashlib.sha256(body).hexdigest() != self.headers.get("x-amz-content-sha256"):
-                    self._send(400, b"XAmzContentSHA256Mismatch")
+                if "tagging" in query:
+                    self._send(200)
+                    return
+                if key in s3.put_errors:
+                    self._xml(s3.put_errors[key], b"<Error/>")
+                    return
+                digest = self.headers.get("x-amz-content-sha256")
+                if digest and digest != "UNSIGNED-PAYLOAD" and hashlib.sha256(body).hexdigest() != digest:
+                    self._xml(400, b"XAmzContentSHA256Mismatch")
                     return
                 s3.objects[key] = body
-                self._send(200)
+                self._send(
+                    200,
+                    headers={"ETag": f'"{hashlib.md5(body, usedforsecurity=False).hexdigest()}"'},
+                )
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -95,8 +187,8 @@ class FakeS3:
         keys = sorted(k for k in self.objects if k.startswith(prefix) and k > start)
         page, rest = keys[:limit], keys[limit:]
         contents = "".join(
-            f"<Contents><Key>{escape(k)}</Key>"
-            f"<LastModified>{self.modified.get(k, DEFAULT_MODIFIED)}</LastModified></Contents>"
+            f"<Contents><Key>{escape(k)}</Key><LastModified>{self.modified.get(k, DEFAULT_MODIFIED)}</LastModified>"
+            f"<Size>{len(self.objects[k])}</Size></Contents>"
             for k in page
         )
         tail = (
@@ -107,11 +199,14 @@ class FakeS3:
         return (
             '<?xml version="1.0" encoding="UTF-8"?>'
             f'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>{self.bucket}</Name>'
-            f"{tail}{contents}</ListBucketResult>"
+            f"<KeyCount>{len(page)}</KeyCount>{tail}{contents}</ListBucketResult>"
         ).encode()
 
     def puts(self) -> list[str]:
         return [k for m, k in self.requests if m == "PUT"]
+
+    def deletes(self) -> list[str]:
+        return [k for m, k in self.requests if m == "DELETE"]
 
     def close(self) -> None:
         self.server.shutdown()
