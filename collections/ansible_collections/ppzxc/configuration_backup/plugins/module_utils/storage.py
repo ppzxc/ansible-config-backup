@@ -10,8 +10,10 @@ and retention both use that timestamp, never the S3 LastModified value.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import datetime, timedelta
+from typing import Any
 
 DEVICE_RE = re.compile(r"^[A-Za-z0-9-]+$")
 PREFIX_RE = re.compile(r"^[A-Za-z0-9._/-]*$")
@@ -155,3 +157,106 @@ def expired_keys(
         if parse_timestamp(object_timestamp(key)) < cutoff:
             expired.append(key)
     return expired
+
+
+def sha256_text(value: object) -> str:
+    data = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def migration_target_key(filename: object, cisco_prefix: object = "cisco/") -> str:
+    """Map an existing backup filename (basename) to its final RustFS object key."""
+    base = str(filename or "").rsplit("/", 1)[-1]
+    parsed = parse_object_basename(base)
+    if parsed["kind"] == "fortigate":
+        return fortigate_object_key(parsed["device"], parsed["member"], parsed["ts"])
+    return cisco_object_key(parsed["device"], parsed["ts"], cisco_prefix)
+
+
+def migration_items(paths: list[str], cisco_prefix: object = "cisco/") -> list[dict[str, str]]:
+    """Build source items with parsed identity and target key. Source files are not modified."""
+    items: list[dict[str, str]] = []
+    for path in sorted(str(p) for p in paths):
+        base = path.rsplit("/", 1)[-1]
+        parsed = parse_object_basename(base)
+        items.append(
+            {
+                "path": path,
+                "name": base,
+                "kind": parsed["kind"],
+                "device": parsed["device"],
+                "member": parsed["member"],
+                "timestamp": parsed["ts"],
+                "target_key": migration_target_key(base, cisco_prefix),
+            }
+        )
+    return items
+
+
+def migration_plan(
+    items: list[dict[str, str]],
+    *,
+    local_checksums: dict[str, str],
+    remote_keys: list[str],
+    remote_contents: dict[str, str],
+) -> dict[str, Any]:
+    """Classify each source item as upload, skip or conflict using SHA-256 of local and remote contents."""
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["target_key"]] = counts.get(item["target_key"], 0) + 1
+    duplicates = sorted(key for key, count in counts.items() if count > 1)
+    remote = set(remote_keys)
+    plan_items: list[dict[str, str]] = []
+    uploads: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    conflicts: list[dict[str, str]] = []
+    for item in items:
+        key = item["target_key"]
+        if key in duplicates:
+            action = "conflict"
+        elif key not in remote:
+            action = "upload"
+        else:
+            if item["path"] not in local_checksums:
+                raise StorageError(f"missing local checksum: {item['path']}")
+            if key not in remote_contents:
+                raise StorageError(f"missing remote content: {key}")
+            same = local_checksums[item["path"]].lower() == sha256_text(remote_contents[key])
+            action = "skip" if same else "conflict"
+        entry = {**item, "action": action}
+        plan_items.append(entry)
+        if action == "upload":
+            uploads.append(entry)
+        elif action == "skip":
+            skipped.append(entry)
+        else:
+            conflicts.append(entry)
+    return {
+        "source_count": len(items),
+        "upload_count": len(uploads),
+        "skipped_count": len(skipped),
+        "conflict_count": len(conflicts),
+        "duplicate_count": len(duplicates),
+        "uploads": uploads,
+        "skipped": skipped,
+        "conflicts": conflicts,
+        "duplicates": duplicates,
+        "items": plan_items,
+    }
+
+
+def migration_verify_failures(
+    uploads: list[dict[str, str]],
+    *,
+    local_checksums: dict[str, str],
+    remote_contents: dict[str, str],
+) -> list[str]:
+    """Return uploaded target keys whose remote SHA-256 differs from the source file."""
+    failures: list[str] = []
+    for item in uploads:
+        key = item["target_key"]
+        local = local_checksums.get(item["path"])
+        remote = remote_contents.get(key)
+        if local is None or remote is None or local.lower() != sha256_text(remote):
+            failures.append(key)
+    return sorted(failures)

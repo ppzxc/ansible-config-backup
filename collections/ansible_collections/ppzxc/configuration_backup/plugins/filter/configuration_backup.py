@@ -65,6 +65,75 @@ def expired_object_keys(
         raise AnsibleFilterError(str(exc)) from exc
 
 
+def migration_items(paths: Sequence[str], cisco_prefix: Any = "cisco/") -> list[dict[str, str]]:
+    try:
+        return storage.migration_items(list(paths), cisco_prefix)
+    except storage.StorageError as exc:
+        raise AnsibleFilterError(str(exc)) from exc
+
+
+def migration_plan(
+    items: Sequence[dict[str, Any]],
+    stat_results: Sequence[dict[str, Any]],
+    remote_keys: Sequence[str],
+    read_results: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    local_checksums: dict[str, str] = {}
+    for result in stat_results:
+        raw_path = result.get("item")
+        path = raw_path.get("path") if isinstance(raw_path, dict) else raw_path
+        stat = result.get("stat") or {}
+        if isinstance(path, str) and stat.get("checksum"):
+            local_checksums[path] = str(stat["checksum"])
+    remote_contents: dict[str, str] = {}
+    for result in read_results:
+        raw_key = result.get("item")
+        key = raw_key.get("target_key") if isinstance(raw_key, dict) else raw_key
+        if isinstance(key, str):
+            remote_contents[key] = str(result.get("contents", ""))
+    try:
+        return storage.migration_plan(
+            [dict(item) for item in items],
+            local_checksums=local_checksums,
+            remote_keys=[str(k) for k in remote_keys],
+            remote_contents=remote_contents,
+        )
+    except storage.StorageError as exc:
+        raise AnsibleFilterError(str(exc)) from exc
+
+
+def migration_verify_failures(
+    uploads: Sequence[dict[str, Any]],
+    stat_results: Sequence[dict[str, Any]],
+    read_results: Sequence[dict[str, Any]],
+) -> list[str]:
+    local_checksums: dict[str, str] = {}
+    for result in stat_results:
+        raw_path = result.get("item")
+        path = raw_path.get("path") if isinstance(raw_path, dict) else raw_path
+        stat = result.get("stat") or {}
+        if isinstance(path, str) and stat.get("checksum"):
+            local_checksums[path] = str(stat["checksum"])
+    remote_contents: dict[str, str] = {}
+    for result in read_results:
+        raw_key = result.get("item")
+        key = raw_key.get("target_key") if isinstance(raw_key, dict) else raw_key
+        if isinstance(key, str):
+            remote_contents[key] = str(result.get("contents", ""))
+    try:
+        return storage.migration_verify_failures(
+            [dict(item) for item in uploads],
+            local_checksums=local_checksums,
+            remote_contents=remote_contents,
+        )
+    except storage.StorageError as exc:
+        raise AnsibleFilterError(str(exc)) from exc
+
+
+def sha256_text(value: Any) -> str:
+    return storage.sha256_text(value)
+
+
 class FilterModule:
     def filters(self) -> dict[str, Any]:
         return {
@@ -74,4 +143,8 @@ class FilterModule:
             "object_timestamp": object_timestamp,
             "previous_object_key": previous_object_key,
             "expired_object_keys": expired_object_keys,
+            "migration_items": migration_items,
+            "migration_plan": migration_plan,
+            "migration_verify_failures": migration_verify_failures,
+            "sha256_text": sha256_text,
         }
