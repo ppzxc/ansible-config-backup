@@ -34,6 +34,11 @@ jobs:
         run: uv run python scripts/check_infra_details.py --all
       - name: 3-Way Spec
         run: uv run python scripts/validate_specs.py
+      - name: Playbook syntax
+        run: |
+          uv run ansible-playbook -i inventory/hosts.yml playbooks/backup_fortigate.yml --syntax-check
+          uv run ansible-playbook -i inventory/hosts.yml playbooks/backup_cisco.yml --syntax-check
+          uv run ansible-playbook -i inventory/hosts.yml playbooks/migrate_backup_files.yml --syntax-check
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy

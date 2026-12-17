@@ -64,6 +64,23 @@
 | `FGBK-022` | `Assert the alert was delivered` | `ansible.builtin.assert` | 읽기 전용, 전송 실패 시 `FORTIGATE-ALERT` |
 
 
+## 설정과 운영
+
+- **설정 해석**: 비접속 설정은 `ENV > OPENBAO > INVENTORY > 기본값` 순서다. 환경 변수는 `CONFIG_BACKUP_*`이고
+  OpenBao 문서는 `inventory/services/rustfs`(url·region·ca_file), `inventory/config/config_backup`(bucket·선택
+  cisco_prefix·retention_days), `secrets/services/rustfs/config_backup`(access_key·secret_key)다. 비밀 키는
+  환경 변수 또는 OpenBao에만 두고 인벤토리에 두면 실패한다.
+- **접속 문서**: `inventory/assets/<관리번호>/endpoints`와
+  `secrets/assets/<관리번호>/credentials/api`만 읽는다. 플레이당 OpenBao AppRole 로그인은 한 번이다.
+- **역할 변수**: `fortigate_device`, `fortigate_backup_member_source`(hostname/serial),
+  `fortigate_backup_endpoint_preference`, `fortigate_backup_validate_certs`(기본 true),
+  `fortigate_backup_s3_validate_certs`(기본 true), `fortigate_backup_scope`, `fortigate_backup_timeout`,
+  `fortigate_backup_alert_max_items`(기본 20), `fortigate_backup_alert_runbook`. 시각은 테스트가
+  `fortigate_backup_timestamp`로 주입할 수 있다.
+- **Semaphore**: [docs/semaphore-setup.md](semaphore-setup.md)의 FortiGate 템플릿(매일 03:30)을 쓴다. 한 대상만
+  다시 돌릴 때는 `--limit <관리번호>`를 쓴다.
+- **변경 알림 런북**: [docs/runbooks/alerts.md#fortigate-config-change](runbooks/alerts.md#fortigate-config-change).
+
 ## 테스트
 
 - `tests/test_fortigate_backup.py`가 순수 함수(키·멤버·직전 선택·보관)와 정적 구조를 검사하고,
