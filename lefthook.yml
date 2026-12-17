@@ -1,0 +1,25 @@
+# ==============================================================================
+# lefthook — 커밋 전 빠른 검사 (설치: `lefthook install`, 도구: `uv sync`)
+# 시크릿 → 인프라 상세 → 3-Way Spec → ruff → mypy → ansible-lint → 빠른 pytest.
+# ==============================================================================
+pre-commit:
+  parallel: false
+  commands:
+    secrets:
+      run: bash scripts/secret-scan.sh
+    infra-details:
+      run: uv run --frozen python scripts/check_infra_details.py
+    spec-validator:
+      run: uv run --frozen python scripts/validate_specs.py
+    ruff-lint:
+      glob: "*.py"
+      run: uv run --frozen ruff check {staged_files}
+    ruff-format:
+      glob: "*.py"
+      run: uv run --frozen ruff format --check {staged_files}
+    mypy:
+      run: uv run --frozen mypy
+    ansible-lint:
+      run: uv run --frozen ansible-lint --nocolor -q
+    pytest:
+      run: uv run --frozen pytest -m "not slow" -q -n 4

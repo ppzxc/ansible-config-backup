@@ -1,0 +1,27 @@
+# Ansible
+.ansible/
+*.retry
+collections/*
+!collections/ansible_collections
+!collections/requirements.yml
+collections/ansible_collections/*
+!collections/ansible_collections/ppzxc
+collections/ansible_collections/ppzxc/*
+!collections/ansible_collections/ppzxc/configuration_backup
+# secrets / local
+.env
+.bin/
+.infra-denylist
+.logs/
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+# backups (local temp only)
+backups/
+output/

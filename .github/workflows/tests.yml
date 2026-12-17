@@ -1,0 +1,51 @@
+---
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run ansible-galaxy collection install -r collections/requirements.yml -p collections
+      - name: secrets
+        run: bash scripts/secret-scan.sh --all
+      - name: infra details
+        run: uv run python scripts/check_infra_details.py --all
+      - name: 3-Way Spec
+        run: uv run python scripts/validate_specs.py
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run ansible-lint --nocolor
+  pytest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run ansible-galaxy collection install -r collections/requirements.yml -p collections
+      - run: uv run pytest -n 4 --timeout=900 --durations=10

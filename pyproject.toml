@@ -1,0 +1,66 @@
+[project]
+name = "ansible-config-backup"
+version = "0.1.0"
+description = "Cisco·FortiGate 설정 백업 Ansible playbook 프로젝트와 RustFS 저장 엔진"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "ansible-core==2.21.4",
+  "boto3>=1.38.23",
+  "botocore>=1.38.23",
+  "jsonschema==4.26.0",
+  "PyYAML==6.0.3",
+  "pytest==9.0.2",
+  "pytest-xdist==3.8.0",
+  "pytest-timeout>=2.4,<3",
+  "ruff>=0.14,<1",
+  "mypy>=1.18,<2",
+  "types-PyYAML",
+  "types-jsonschema",
+  "ansible-lint>=25.9,<27",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["collections", "."]
+markers = [
+  "slow: runs ansible-playbook end to end",
+  "spec(id): Spec ID verified by this test",
+]
+addopts = "-p no:cacheprovider --strict-markers"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["collections/ansible_collections/community", "collections/ansible_collections/ansible"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "PL", "RUF"]
+ignore = ["PLR2004", "PLR0913", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLC0415"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "collections"
+explicit_package_bases = true
+namespace_packages = true
+files = ["collections/ansible_collections/ppzxc/configuration_backup/plugins", "scripts", "tests"]
+exclude = ["collections/ansible_collections/(community|amazon|ansible)/"]
+
+[[tool.mypy.overrides]]
+module = ["ansible.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_any_generics = false

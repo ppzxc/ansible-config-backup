@@ -1,0 +1,11 @@
+---
+# Cisco IOS switch configuration backup playbook. The role is added by the Cisco backup ticket.
+- name: Backup Cisco IOS switches
+  hosts: cisco_switches
+  gather_facts: false
+  connection: local
+  become: false
+  tasks:
+    - name: Placeholder for the Cisco backup role
+      ansible.builtin.debug:
+        msg: "Cisco backup role is not wired yet."

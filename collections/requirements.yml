@@ -1,0 +1,6 @@
+---
+# 이 프로젝트가 쓰는 외부 컬렉션. 설치:
+#   uv run ansible-galaxy collection install -r collections/requirements.yml -p collections
+collections:
+  - name: amazon.aws
+    version: 12.2.0

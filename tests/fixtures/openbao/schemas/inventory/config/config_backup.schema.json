@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "inventory/config/config_backup",
+  "type": "object",
+  "properties": {
+    "bucket": {"type": "string", "minLength": 1},
+    "cisco_prefix": {"type": "string", "minLength": 1},
+    "retention_days": {"type": "integer", "minimum": 1}
+  },
+  "required": ["bucket"],
+  "additionalProperties": false
+}

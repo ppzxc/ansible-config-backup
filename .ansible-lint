@@ -1,0 +1,14 @@
+---
+profile: production
+exclude_paths:
+  - .venv/
+  - .bin/
+  - .cache/
+  - output/
+  - collections/ansible_collections/amazon/
+  - collections/ansible_collections/community/
+  - collections/ansible_collections/ansible/
+  - tests/fixtures/
+offline: true
+skip_list:
+  - var-naming[no-role-prefix]

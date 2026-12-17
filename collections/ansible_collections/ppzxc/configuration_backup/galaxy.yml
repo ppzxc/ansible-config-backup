@@ -1,0 +1,14 @@
+---
+# 인접 컬렉션(playbook 프로젝트 안). Galaxy에 배포하지 않는다.
+namespace: "ppzxc"
+name: "configuration_backup"
+readme: README.md
+version: 0.1.0
+authors:
+  - ppzxc
+description: Cisco·FortiGate 설정 백업 롤과 순수 Python 저장소·비교 엔진
+license: ["GPL-3.0-or-later"]
+tags: ["networking", "storage", "tools"]
+repository: https://github.com/ppzxc/ansible-config-backup
+build_ignore:
+  - "**/__pycache__"
