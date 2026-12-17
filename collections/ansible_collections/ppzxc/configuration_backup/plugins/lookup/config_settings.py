@@ -59,4 +59,4 @@ class LookupModule(LookupBase):  # type: ignore[misc]
             raise AnsibleLookupError(str(exc)) from None
         values = values_only(resolved)
         sources = describe_sources(resolved)
-        return [{"values": values, "sources": sources}]
+        return [{"resolved": values, "sources": sources}]

@@ -1,0 +1,212 @@
+---
+# FortiGate configuration backup to RustFS (docs/fortigate_backup.md).
+# All tasks run on the controller. Secret-bearing tasks are no_log.
+
+- name: "[FGBK-001] Assert the backup target identity"
+  ansible.builtin.assert:
+    that:
+      - fortigate_device is match('^[A-Za-z0-9-]+$')
+      - fortigate_backup_member_source in ['hostname', 'serial']
+      - fortigate_backup_validate_certs in [true, false]
+      - fortigate_backup_s3_validate_certs in [true, false]
+    fail_msg: >-
+      [FORTIGATE-TARGET] {{ inventory_hostname }}: fortigate_device must contain only letters, digits and hyphens,
+      and the member source/TLS settings are invalid.
+
+- name: Load backup storage settings
+  block:
+    - name: "[FGBK-002] Load backup storage settings from ENV, OpenBao, inventory and defaults"
+      ansible.builtin.set_fact:
+        _fgbk_settings: >-
+          {{ lookup('ppzxc.configuration_backup.config_settings',
+                    config=configuration_backup_openbao | default({}),
+                    token=_vault_token | default('')) }}
+      check_mode: false
+      delegate_to: localhost
+      no_log: true
+  rescue:
+    - name: Report missing or unreadable backup storage settings
+      ansible.builtin.fail:
+        msg: >-
+          [CONFIG-BACKUP-STORAGE] {{ inventory_hostname }}: backup storage settings are unavailable
+          ({{ ansible_failed_result.msg | default('lookup failed') }}).
+
+- name: "[FGBK-003] Assert the backup storage settings"
+  ansible.builtin.assert:
+    that:
+      - _fgbk_settings.resolved.rustfs_url is match('^https?://[^/]+')
+      - _fgbk_settings.resolved.bucket | length > 0
+      - _fgbk_settings.resolved.rustfs_access_key | length > 0
+      - _fgbk_settings.resolved.rustfs_secret_key | length > 0
+      - _fgbk_settings.resolved.retention_days | string is match('^[0-9]+$')
+      - _fgbk_settings.resolved.retention_days | int > 0
+    fail_msg: >-
+      [CONFIG-BACKUP-STORAGE] {{ inventory_hostname }}: RustFS storage settings are missing or invalid
+      (url, bucket, access key, secret key, retention days).
+
+- name: "[FGBK-004] Show backup setting sources without values"
+  ansible.builtin.debug:
+    msg: "Backup setting sources: {{ _fgbk_settings.sources }}"
+
+- name: "[FGBK-005] List the backup objects of this target from RustFS"
+  amazon.aws.s3_object_info:
+    bucket_name: "{{ _fgbk_settings.resolved.bucket }}"
+    prefix: "{{ fortigate_device }}/"
+    endpoint_url: "{{ _fgbk_settings.resolved.rustfs_url }}"
+    access_key: "{{ _fgbk_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _fgbk_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _fgbk_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ fortigate_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _fgbk_settings.resolved.rustfs_ca_file if (_fgbk_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  register: _fgbk_objects
+  no_log: true
+  check_mode: false
+  delegate_to: localhost
+
+- name: "[FGBK-006] Resolve the https Endpoint and the api Credential from OpenBao"
+  ansible.builtin.set_fact:
+    fortigate_backup_connection: >-
+      {{ lookup('ppzxc.configuration_backup.openbao_connection', inventory_hostname,
+                config=configuration_backup_openbao | default({}),
+                preference=fortigate_backup_endpoint_preference,
+                token=_vault_token | default('')) }}
+  check_mode: false
+  delegate_to: localhost
+  no_log: true
+
+- name: "[FGBK-007] Assert the read-only API token and the connection target"
+  ansible.builtin.assert:
+    that:
+      - fortigate_backup_connection.protocol == 'https'
+      - fortigate_backup_connection.via | length == 0
+      - fortigate_backup_connection.login.mode == 'token'
+      - fortigate_backup_openbao_required['secrets/assets/+/credentials/+'] | difference(fortigate_backup_connection.login.keys() | list) | length == 0
+      - _fgbk_address | length > 0
+      - _fgbk_port | string is match('^[0-9]+$')
+    fail_msg: >-
+      [FORTIGATE-VIA] {{ inventory_hostname }}: https Endpoint has via or invalid token/address/port.
+      The API is called directly from the controller; values are never logged.
+
+- name: "[FGBK-008] Query the system status through the same connection to identify the responding member"
+  ansible.builtin.uri:
+    url: "{{ fortigate_backup_scheme }}://{{ _fgbk_address }}:{{ _fgbk_port }}/api/v2/monitor/system/status"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ _fgbk_token }}"
+    return_content: true
+    validate_certs: "{{ fortigate_backup_validate_certs }}"
+    timeout: "{{ fortigate_backup_timeout }}"
+    status_code: [-1, 200, 301, 302, 400, 401, 403, 404, 405, 500, 502, 503]
+  register: fortigate_backup_status
+  changed_when: false
+  check_mode: false
+  delegate_to: localhost
+  no_log: true
+
+- name: "[FGBK-009] Verify the status response names the responding member"
+  vars:
+    _fgbk_member_raw: >-
+      {{ (fortigate_backup_status.json.results.hostname | default(''))
+         if fortigate_backup_member_source == 'hostname'
+         else (fortigate_backup_status.json.serial | default('')) }}
+    _fgbk_member_clean: "{{ _fgbk_member_raw | string | regex_replace('[^A-Za-z0-9-]', '-') | trim('-') }}"
+  ansible.builtin.assert:
+    that:
+      - fortigate_backup_status.status | default(-1) == 200
+      - fortigate_backup_status.json is defined
+      - _fgbk_member_clean | length > 0
+    fail_msg: >-
+      [FORTIGATE-STATUS] {{ inventory_hostname }}: status response is not OK or the responding member is unknown.
+      No object was saved.
+
+- name: "[FGBK-010] Derive the responding member and the backup object key"
+  vars:
+    _fgbk_member_raw: >-
+      {{ (fortigate_backup_status.json.results.hostname | default(''))
+         if fortigate_backup_member_source == 'hostname'
+         else (fortigate_backup_status.json.serial | default('')) }}
+    _fgbk_ts: "{{ fortigate_backup_timestamp if fortigate_backup_timestamp | length > 0 else now(fmt='%Y%m%dT%H%M%S') }}"
+  ansible.builtin.set_fact:
+    fortigate_backup_member: "{{ _fgbk_member_raw | ppzxc.configuration_backup.normalize_member }}"
+    fortigate_backup_timestamp_used: "{{ _fgbk_ts }}"
+    fortigate_backup_object_key: "{{ fortigate_device | ppzxc.configuration_backup.fortigate_object_key(_fgbk_member_raw, _fgbk_ts) }}"
+
+- name: "[FGBK-011] Download the full configuration from the target's management address"
+  ansible.builtin.uri:
+    url: "{{ fortigate_backup_scheme }}://{{ _fgbk_address }}:{{ _fgbk_port }}/api/v2/monitor/system/config/backup?scope={{ fortigate_backup_scope }}"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ _fgbk_token }}"
+    return_content: true
+    validate_certs: "{{ fortigate_backup_validate_certs }}"
+    timeout: "{{ fortigate_backup_timeout }}"
+    status_code: [-1, 200, 301, 302, 400, 401, 403, 404, 405, 500, 502, 503]
+  register: fortigate_backup_response
+  changed_when: false
+  check_mode: false
+  delegate_to: localhost
+  no_log: true
+
+- name: "[FGBK-012] Verify the response is a non-empty FortiOS configuration"
+  ansible.builtin.assert:
+    that:
+      - fortigate_backup_response.status | default(-1) == 200
+      - (fortigate_backup_response.content | default('')) | length > 0
+      - (fortigate_backup_response.content | default('')).startswith('#config-version=')
+    fail_msg: >-
+      [FORTIGATE-RESPONSE] {{ inventory_hostname }}: configuration response is invalid. No object was saved.
+
+- name: "[FGBK-013] Save the configuration to RustFS without overwriting"
+  amazon.aws.s3_object:
+    mode: put
+    bucket: "{{ _fgbk_settings.resolved.bucket }}"
+    object: "{{ fortigate_backup_object_key }}"
+    content: "{{ fortigate_backup_response.content }}"
+    overwrite: never
+    encrypt: false
+    permission: []
+    endpoint_url: "{{ _fgbk_settings.resolved.rustfs_url }}"
+    access_key: "{{ _fgbk_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _fgbk_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _fgbk_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ fortigate_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _fgbk_settings.resolved.rustfs_ca_file if (_fgbk_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  no_log: true
+  check_mode: false
+  delegate_to: localhost
+  when: fortigate_backup_object_key not in (_fgbk_objects.s3_keys | default([]))
+
+- name: "[FGBK-014] Delete the expired backup objects of this target"
+  amazon.aws.s3_object:
+    mode: delobj
+    bucket: "{{ _fgbk_settings.resolved.bucket }}"
+    object: "{{ item }}"
+    endpoint_url: "{{ _fgbk_settings.resolved.rustfs_url }}"
+    access_key: "{{ _fgbk_settings.resolved.rustfs_access_key }}"
+    secret_key: "{{ _fgbk_settings.resolved.rustfs_secret_key }}"
+    region: "{{ _fgbk_settings.resolved.rustfs_region }}"
+    validate_certs: "{{ fortigate_backup_s3_validate_certs }}"
+    aws_ca_bundle: "{{ _fgbk_settings.resolved.rustfs_ca_file if (_fgbk_settings.resolved.rustfs_ca_file | length > 0) else omit }}"
+    aws_config:
+      signature_version: s3v4
+      s3:
+        addressing_style: path
+  loop: >-
+    {{ (_fgbk_objects.s3_keys | default([]))
+       | ppzxc.configuration_backup.expired_object_keys(
+           fortigate_backup_timestamp_used,
+           _fgbk_settings.resolved.retention_days,
+           fortigate_device) }}
+  loop_control:
+    label: "{{ item }}"
+  no_log: true
+  check_mode: false
+  delegate_to: localhost
