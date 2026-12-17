@@ -1,0 +1,12 @@
+---
+# Public role defaults. Connection and storage values come from OpenBao or ENV.
+fortigate_device: "{{ inventory_hostname }}"
+fortigate_backup_member_source: hostname
+fortigate_backup_endpoint_preference: [https]
+fortigate_backup_scheme: https
+fortigate_backup_validate_certs: true
+fortigate_backup_s3_validate_certs: true
+fortigate_backup_scope: global
+fortigate_backup_timeout: 60
+# Tests inject a fixed timestamp to stay deterministic; empty means current controller time.
+fortigate_backup_timestamp: ""
