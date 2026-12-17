@@ -198,7 +198,7 @@ def test_429_is_retried_until_success(retry_server: Any, monkeypatch: pytest.Mon
     waits: list[float] = []
     monkeypatch.setattr(openbao_http, "_sleep", waits.append)
     retry_server.fail_times = 3
-    with openbao_http.urlopen(urllib.request.Request(_url(retry_server))) as r:
+    with openbao_http.open_request(urllib.request.Request(_url(retry_server))) as r:
         assert r.status == 200
     assert retry_server.hits == 4 and len(waits) == 3
 
@@ -207,7 +207,7 @@ def test_retry_wait_follows_retry_after_but_is_capped(retry_server: Any, monkeyp
     waits: list[float] = []
     monkeypatch.setattr(openbao_http, "_sleep", waits.append)
     retry_server.fail_times, retry_server.retry_after = 1, "999"
-    with openbao_http.urlopen(urllib.request.Request(_url(retry_server))):
+    with openbao_http.open_request(urllib.request.Request(_url(retry_server))):
         pass
     assert waits == [openbao_http.MAX_WAIT_429]
 
@@ -218,11 +218,11 @@ def test_gives_up_after_limit_and_other_errors_are_not_retried(
     monkeypatch.setattr(openbao_http, "_sleep", lambda s: None)
     retry_server.fail_times = 10**6
     with pytest.raises(urllib.error.HTTPError) as exc:
-        openbao_http.urlopen(urllib.request.Request(_url(retry_server)))
+        openbao_http.open_request(urllib.request.Request(_url(retry_server)))
     assert exc.value.code == 429 and retry_server.hits == openbao_http.RETRIES_429 + 1
     monkeypatch.setattr(openbao_http, "_sleep", lambda s: pytest.fail("must not retry"))
     with pytest.raises(urllib.error.HTTPError) as exc:
-        openbao_http.urlopen(urllib.request.Request(_url(retry_server), method="DELETE"))
+        openbao_http.open_request(urllib.request.Request(_url(retry_server), method="DELETE"))
     assert exc.value.code == 501
 
 
