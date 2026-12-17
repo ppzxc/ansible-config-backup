@@ -129,11 +129,14 @@ def _store(
     access_key: str | None = ACCESS_KEY,
     secret_key: str | None = SECRET_KEY,
     retention_days: int | None = 90,
+    hook_url: str | None = None,
+    notify_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     store: dict[str, Any] = {
         "inventory/services/rustfs": {"url": rustfs_url or s3.url, "region": "us-east-1"},
-        "secrets/services/alert/notify": {"url": "https://hooks.example.com/fake-notify-0019"},
     }
+    if hook_url is not None:
+        store["secrets/services/alert/notify"] = {"url": hook_url, **(notify_extra or {})}
     if bucket is not None:
         cfg: dict[str, Any] = {"bucket": bucket, "cisco_prefix": "cisco/"}
         if retention_days is not None:
@@ -224,6 +227,48 @@ def _out(res: subprocess.CompletedProcess[str]) -> str:
     return str(getattr(res, "out", ""))
 
 
+class _Hook:
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict[str, str], str]] = []
+        self.content_types: list[str] = []
+        self.status = 200
+        self.attempts = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", 0))
+                outer.attempts += 1
+                outer.content_types.append(self.headers.get("Content-Type", ""))
+                outer.posts.append(
+                    (self.path, {k.lower(): v for k, v in self.headers.items()}, self.rfile.read(n).decode())
+                )
+                self.send_response(outer.status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/hook"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def texts(self) -> list[str]:
+        return [body for _, _, body in self.posts]
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def hook() -> Any:
+    h = _Hook()
+    yield h
+    h.close()
+
+
 # --------------------------------------------------------------------------
 # Static structure and 3-Way Spec
 # --------------------------------------------------------------------------
@@ -275,11 +320,23 @@ def test_spec_ids_match_docs_one_to_one() -> None:
 
 def test_secret_tasks_are_no_log_and_s3_writes_never_overwrite() -> None:
     by_id = _tasks_by_id()
-    for tid in ("FGBK-002", "FGBK-005", "FGBK-006", "FGBK-008", "FGBK-011", "FGBK-013", "FGBK-014"):
+    for tid in (
+        "FGBK-002",
+        "FGBK-005",
+        "FGBK-006",
+        "FGBK-008",
+        "FGBK-011",
+        "FGBK-013",
+        "FGBK-014",
+        "FGBK-016",
+        "FGBK-017",
+        "FGBK-019",
+        "FGBK-021",
+    ):
         assert by_id[tid].get("no_log") is True, tid
-    for tid in ("FGBK-003", "FGBK-007", "FGBK-009", "FGBK-012"):
+    for tid in ("FGBK-003", "FGBK-007", "FGBK-009", "FGBK-012", "FGBK-020", "FGBK-022"):
         fail_msg = by_id[tid]["ansible.builtin.assert"]["fail_msg"]
-        assert "{{" not in fail_msg.replace("{{ inventory_hostname }}", ""), tid
+        assert "{{" not in fail_msg.replace("{{ inventory_hostname }}", "").replace("{{ fortigate_device }}", ""), tid
     put = by_id["FGBK-013"]["amazon.aws.s3_object"]
     assert put["mode"] == "put" and put["overwrite"] == "never"
     assert by_id["FGBK-014"]["amazon.aws.s3_object"]["mode"] == "delobj"
@@ -295,6 +352,8 @@ def test_docs_record_naming_layout_rustfs_and_no_molecule() -> None:
         "molecule",
         "pytest",
         "overwrite: never",
+        "FORTIGATE-ALERT",
+        "fortigate-config-change",
     ):
         assert needle in doc, needle
 
@@ -313,8 +372,16 @@ def test_docs_record_naming_layout_rustfs_and_no_molecule() -> None:
 @pytest.mark.spec("FGBK-012")
 @pytest.mark.spec("FGBK-013")
 @pytest.mark.spec("FGBK-014")
+@pytest.mark.spec("FGBK-015")
+@pytest.mark.spec("FGBK-016")
+@pytest.mark.spec("FGBK-017")
+@pytest.mark.spec("FGBK-018")
+@pytest.mark.spec("FGBK-019")
+@pytest.mark.spec("FGBK-020")
+@pytest.mark.spec("FGBK-021")
+@pytest.mark.spec("FGBK-022")
 def test_spec_table_is_consistent() -> None:
-    assert len(_tasks_by_id()) == 14
+    assert len(_tasks_by_id()) == 22
 
 
 # --------------------------------------------------------------------------
@@ -552,3 +619,332 @@ def test_limit_runs_only_one_target(tmp_path: Path, device: _Device, s3: FakeS3)
     res = _run(tmp_path, device=device, s3=s3, targets=("fw-demo-1", "fw-demo-2"), limit="fw-demo-1")
     assert res.returncode == 0, _out(res)
     assert set(s3.objects) == {"fw-demo-1/20261217/fw-demo-1_fw-primary_20261217T031500.conf"}
+
+
+# --------------------------------------------------------------------------
+# Change detection and alert E2E
+# --------------------------------------------------------------------------
+HASH = "SH2xYz9SECRETADMINHASHvalue"
+PSK = "ENC SECRETPSKvalue123456"
+ALERT_TOKEN = "ALERT-TOKEN-FAKE-4242"
+
+
+def _cfg(
+    version: str = "FGT-vA-build1:opmode=0:vdom=0:user=admin",
+    hostname: str = "fw-primary",
+    extra: str = "",
+) -> str:
+    return (
+        f"#config-version={version}\n#conf_file_ver=123\n#buildno=1\n"
+        f'config system global\n    set hostname "{hostname}"\n    set admintimeout 5\nend\n'
+        f'config system admin\n    edit "admin"\n        set password ENC {HASH}\n    next\nend\n'
+        f'config vpn ipsec phase1-interface\n    edit "site-a"\n        set psksecret {PSK}\n'
+        f"    next\nend\n" + extra
+    )
+
+
+def _run_hook(
+    tmp_path: Path,
+    *,
+    device: _Device,
+    s3: FakeS3,
+    hook: _Hook,
+    targets: tuple[str, ...] = ("fw-demo-1",),
+    extra: dict[str, Any] | None = None,
+    store_kwargs: dict[str, Any] | None = None,
+    notify_extra: dict[str, Any] | None = None,
+    bao: FakeOpenBao | None = None,
+    limit: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    sk: dict[str, Any] = {"hook_url": hook.url}
+    if notify_extra:
+        sk["notify_extra"] = notify_extra
+    if store_kwargs:
+        sk.update(store_kwargs)
+    ex: dict[str, Any] = {"fortigate_backup_alert_retry_delay": 0}
+    if extra:
+        ex.update(extra)
+    return _run(tmp_path, device=device, s3=s3, targets=targets, extra=ex, bao=bao, store_kwargs=sk, limit=limit)
+
+
+def _two_hook_runs(
+    tmp_path: Path,
+    device: _Device,
+    s3: FakeS3,
+    hook: _Hook,
+    first: str,
+    second: str,
+    *,
+    extra: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+    def merged(timestamp: str) -> dict[str, Any]:
+        out = {"fortigate_backup_timestamp": timestamp}
+        out.update(extra or {})
+        return out
+
+    device.config = first
+    r1 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra=merged("20261217T031500"), **kwargs)
+    assert r1.returncode == 0, _out(r1)
+    device.config = second
+    r2 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra=merged("20261218T031500"), **kwargs)
+    return r1, r2
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-015")
+@pytest.mark.spec("FGBK-019")
+def test_first_backup_has_no_alert_and_does_not_read_webhook(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    device.config = _cfg()
+    res = _run_hook(tmp_path, device=device, s3=s3, hook=hook)
+    assert res.returncode == 0, _out(res)
+    assert hook.posts == []
+    docs = {f"{r.mount}/{r.doc}" for r in res.bao.reads()}  # type: ignore[attr-defined]
+    assert "secrets/services/alert/notify" not in docs
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-016")
+@pytest.mark.spec("FGBK-017")
+@pytest.mark.spec("FGBK-018")
+@pytest.mark.spec("FGBK-019")
+@pytest.mark.spec("FGBK-020")
+@pytest.mark.spec("FGBK-021")
+@pytest.mark.spec("FGBK-022")
+def test_change_alerts_once_without_values_and_does_not_realert(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    changed = _cfg().replace("admintimeout 5", "admintimeout 480")
+    changed = changed.replace(
+        "config system admin",
+        'config firewall policy\n    edit 7\n        set name "allow-all"\n    next\nend\nconfig system admin',
+    )
+    r1, r2 = _two_hook_runs(tmp_path, device, s3, hook, _cfg(), changed)
+    assert r2.returncode == 0, _out(r2)
+    assert len(hook.posts) == 1
+    assert hook.content_types == ["text/plain; charset=utf-8"]
+    body = hook.texts()[0]
+    for needle in (
+        "🟠 [P2 경고]",
+        "■ 무슨 일",
+        "■ 왜 중요",
+        "■ 대상",
+        "■ 조치",
+        "▶ 런북",
+        "#fortigate-config-change",
+        "fw-demo-1",
+        "fw-primary",
+        "config firewall policy",
+        "config system global",
+        "📋 규칙: fortigate-config-change",
+    ):
+        assert needle in body, needle
+    assert "x-nanoit-access" not in hook.posts[0][1]
+    assert not body.rstrip().endswith('"content"')
+
+    # The next unchanged run does not alert again.
+    device.config = changed
+    r3 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261219T031500"})
+    assert r3.returncode == 0, _out(r3)
+    assert len(hook.posts) == 1
+
+    everything = body + _out(r1) + _out(r2) + _out(r3)
+    for secret in (HASH, "SECRETPSKvalue123456", hook.url, "allow-all", "480"):
+        assert secret not in everything, secret
+
+
+@pytest.mark.slow
+def test_alert_token_is_sent_in_header_only(tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook) -> None:
+    r1, r2 = _two_hook_runs(
+        tmp_path,
+        device,
+        s3,
+        hook,
+        _cfg(),
+        _cfg().replace("admintimeout 5", "admintimeout 9"),
+        notify_extra={"token": ALERT_TOKEN},
+    )
+    assert r2.returncode == 0, _out(r2)
+    headers = hook.posts[0][1]
+    assert headers.get("x-nanoit-access") == ALERT_TOKEN
+    assert ALERT_TOKEN not in hook.texts()[0] + _out(r1) + _out(r2)
+
+
+@pytest.mark.slow
+def test_alert_custom_auth_header(tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook) -> None:
+    _, r2 = _two_hook_runs(
+        tmp_path,
+        device,
+        s3,
+        hook,
+        _cfg(),
+        _cfg().replace("admintimeout 5", "admintimeout 9"),
+        notify_extra={"token": ALERT_TOKEN, "auth_header": "X-Alert-Auth"},
+    )
+    assert r2.returncode == 0, _out(r2)
+    assert hook.posts[0][1].get("x-alert-auth") == ALERT_TOKEN
+    assert "x-nanoit-access" not in hook.posts[0][1]
+
+
+@pytest.mark.slow
+def test_header_only_and_volatile_encrypted_values_do_not_alert(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    acme_a = (
+        "config system acme\n    set store-passphrase ENC AAAA\nend\n"
+        "config system ha\n    set password ENC BBBB\n    set priority 100\nend\n"
+    )
+    acme_b = (
+        "config system acme\n    set store-passphrase ENC CCCC\nend\n"
+        "config system ha\n    set password ENC DDDD\n    set priority 100\nend\n"
+    )
+    first = _cfg() + acme_a
+    second = _cfg(version="FGT-vB-build9:opmode=0:vdom=0:user=other") + acme_b
+    _r1, r2 = _two_hook_runs(tmp_path, device, s3, hook, first, second)
+    assert r2.returncode == 0, _out(r2)
+    assert hook.posts == []
+    assert len(s3.objects) == 2
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-015")
+@pytest.mark.spec("FGBK-017")
+@pytest.mark.spec("FGBK-021")
+def test_member_failover_ignores_member_specific_lines_and_marks_member_change(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    device.config = _cfg()
+    base = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261217T031500"})
+    assert base.returncode == 0, _out(base)
+
+    device.hostname = "fw-secondary"
+    device.config = _cfg(hostname="fw-secondary")
+    r2 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261218T031500"})
+    assert r2.returncode == 0, _out(r2)
+    assert hook.posts == []
+
+    device.config = _cfg(hostname="fw-secondary").replace("admintimeout 5", "admintimeout 9")
+    r3 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261219T031500"})
+    assert r3.returncode == 0, _out(r3)
+    assert len(hook.posts) == 1
+    assert "멤버 고유" not in hook.texts()[0]
+
+    device.hostname = "fw-primary"
+    device.config = _cfg(hostname="fw-primary").replace("admintimeout 5", "admintimeout 11")
+    r4 = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261220T031500"})
+    assert r4.returncode == 0, _out(r4)
+    assert len(hook.posts) == 2
+    assert "fw-secondary" in hook.texts()[1] and "fw-primary" in hook.texts()[1]
+    assert "멤버 고유" in hook.texts()[1]
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-020")
+def test_missing_webhook_fails_before_saving_and_next_run_alerts(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    device.config = _cfg()
+    assert _run_hook(tmp_path, device=device, s3=s3, hook=hook).returncode == 0
+    before = dict(s3.objects)
+    device.config = _cfg().replace("admintimeout 5", "admintimeout 9")
+    res = _run(
+        tmp_path,
+        device=device,
+        s3=s3,
+        extra={"fortigate_backup_timestamp": "20261218T031500", "fortigate_backup_alert_retry_delay": 0},
+    )
+    assert res.returncode != 0 and "FORTIGATE-ALERT" in _out(res)
+    assert s3.objects == before
+
+    res = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261219T031500"})
+    assert res.returncode == 0, _out(res)
+    assert len(hook.posts) == 1
+    assert len(s3.objects) == len(before) + 1
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-019")
+def test_webhook_read_failure_does_not_save_and_next_run_alerts(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    device.config = _cfg()
+    first = _run_hook(tmp_path, device=device, s3=s3, hook=hook)
+    assert first.returncode == 0, _out(first)
+    bao: FakeOpenBao = first.bao  # type: ignore[attr-defined]
+    before = dict(s3.objects)
+    bao.deny("secrets", "services/alert/notify")
+    device.config = _cfg().replace("admintimeout 5", "admintimeout 9")
+    res = _run_hook(
+        tmp_path,
+        device=device,
+        s3=s3,
+        hook=hook,
+        bao=bao,
+        extra={"fortigate_backup_timestamp": "20261218T031500"},
+    )
+    assert res.returncode != 0 and "FORTIGATE-ALERT" in _out(res)
+    assert s3.objects == before
+
+    bao.set("secrets", "services/alert/notify", {"url": hook.url})
+    res = _run_hook(
+        tmp_path,
+        device=device,
+        s3=s3,
+        hook=hook,
+        bao=bao,
+        extra={"fortigate_backup_timestamp": "20261219T031500"},
+    )
+    assert res.returncode == 0, _out(res)
+    assert len(hook.posts) == 1 and len(s3.objects) == len(before) + 1
+
+
+@pytest.mark.slow
+@pytest.mark.spec("FGBK-022")
+def test_alert_delivery_failure_fails_target_after_three_tries_but_still_purges(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    device.config = _cfg()
+    assert _run_hook(tmp_path, device=device, s3=s3, hook=hook).returncode == 0
+    expired = "fw-demo-1/20200101/fw-demo-1_fw-old_20200101T000000.conf"
+    s3.objects[expired] = b"old"
+    hook.status = 500
+    device.config = _cfg().replace("admintimeout 5", "admintimeout 9")
+    res = _run_hook(tmp_path, device=device, s3=s3, hook=hook, extra={"fortigate_backup_timestamp": "20261218T031500"})
+    assert res.returncode != 0 and "FORTIGATE-ALERT" in _out(res)
+    assert hook.attempts == 3
+    assert expired not in s3.objects
+    assert "fw-demo-1/20261218/fw-demo-1_fw-primary_20261218T031500.conf" in s3.objects
+
+
+@pytest.mark.slow
+def test_alert_items_are_limited_to_twenty_and_show_the_count(
+    tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook
+) -> None:
+    extra = "".join(f"config firewall section-{i:03d}-" + "x" * 60 + "\n    set a 1\nend\n" for i in range(60))
+    _r1, r2 = _two_hook_runs(tmp_path, device, s3, hook, _cfg(), _cfg(extra=extra))
+    assert r2.returncode == 0, _out(r2)
+    body = hook.texts()[0]
+    assert "외 40건" in body
+    assert "section-000-" in body
+    assert "section-020-" not in body
+
+
+@pytest.mark.slow
+def test_long_alert_is_delivered_whole_as_plain_text(tmp_path: Path, device: _Device, s3: FakeS3, hook: _Hook) -> None:
+    extra = "".join(f"config firewall section-{i:03d}-" + "x" * 60 + "\n    set a 1\nend\n" for i in range(60))
+    _r1, r2 = _two_hook_runs(
+        tmp_path,
+        device,
+        s3,
+        hook,
+        _cfg(),
+        _cfg(extra=extra),
+        extra={"fortigate_backup_alert_max_items": 200},
+    )
+    assert r2.returncode == 0, _out(r2)
+    body = hook.texts()[0]
+    assert len(body) > 2000
+    assert "section-000-" in body and "section-059-" in body and "외 " not in body
+    assert body.rstrip().endswith("fortigate-config-change")

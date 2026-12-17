@@ -3,6 +3,7 @@
 fortigate_backup_openbao_required:
   "inventory/assets/+/endpoints": []
   "secrets/assets/+/credentials/+": [token]
+  "secrets/services/alert/notify": [url]
 
 # Derived values are computed at use time and never logged.
 _fgbk_address: "{{ fortigate_backup_connection.address }}"

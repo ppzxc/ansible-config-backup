@@ -32,3 +32,12 @@ argument_specs:
       fortigate_backup_timestamp:
         type: str
         default: ""
+      fortigate_backup_alert_max_items:
+        type: int
+        default: 20
+      fortigate_backup_alert_retry_delay:
+        type: int
+        default: 3
+      fortigate_backup_alert_runbook:
+        type: str
+        default: "https://github.com/ppzxc/ansible-config-backup/blob/main/docs/runbooks/alerts.md#fortigate-config-change"

@@ -1,8 +1,7 @@
 # FortiGate 설정 백업 스펙
 
 `fortigate_backup` 롤은 OpenBao의 `https` Endpoint와 `api` Credential로 FortiGate에 접속해 응답 멤버를 식별하고
-전체 설정을 받아 RustFS(S3)에 저장하며, 성공한 대상의 오래된 객체를 정리한다. 변경 감지와 알림은
-`FGBK-015` 이하 행으로 이어서 추가한다.
+전체 설정을 받아 RustFS(S3)에 저장하며, 직전 백업과의 변경을 감지해 알리고 성공한 대상의 오래된 객체를 정리한다.
 
 ## 설계 결정
 
@@ -26,6 +25,14 @@
   파일명 시각이 보관 기간을 넘긴 것을 지운다. S3 `LastModified`는 쓰지 않는다.
 - **실패 격리**: 한 대상의 설정·접속·저장 실패는 그 대상만 실패시키고 다른 대상은 계속한다. 하나라도 실패한
   대상이 있으면 실행은 실패로 끝난다. `--limit`으로 한 대상만 다시 돌린다.
+- **변경 감지**: 같은 관리번호의 직전 백업 객체를 마지막 `_` 뒤 시각 기준으로 고르고(멤버 무관) RustFS에서 읽어 현재
+  설정과 비교한다. 결과에는 섹션·항목·키 이름만 담는다. `#` 헤더 줄, ACME `store-passphrase`·HA `password` 값 변화는
+  무시하고 키 생성·삭제는 변경으로 본다. 응답 멤버가 바뀐 비교에서는 `hostname`·HA `priority`를 제외하고 멤버 전환을
+  알림에 적는다. 첫 백업은 비교·알림 없이 정상 종료한다.
+- **알림**: 변경이 있을 때만 저장 전에 OpenBao `secrets/services/alert/notify`를 읽는다. webhook이 없거나 읽기·전송이
+  실패하면 그 대상을 `FORTIGATE-ALERT`로 실패시킨다. 읽기 실패는 저장하지 않아 다음 실행이 같은 변경을 다시 알리고,
+  저장 뒤 전송 실패는 3회 시도 뒤 실패하되 보관 정리는 계속한다. 본문은 P2 text/plain이며 값 없이 이름만 담고 항목이
+  기본 20개를 넘으면 건수로 줄인다. 런북 링크는 이 저장소 `docs/runbooks/alerts.md#fortigate-config-change`다.
 - **비밀 취급**: 설정 해석, 접속 해석, 상태·설정 조회, RustFS 목록·저장·삭제 태스크는 `no_log`다. 실패 메시지에는
   관리번호와 고정 문구만 있다.
 
@@ -47,6 +54,14 @@
 | `FGBK-012` | `Verify the response is a non-empty FortiOS configuration` | `ansible.builtin.assert` | 읽기 전용 (200·비어 있지 않음·`#config-version=` 시작, 위반 시 `FORTIGATE-RESPONSE`) |
 | `FGBK-013` | `Save the configuration to RustFS without overwriting` | `amazon.aws.s3_object` | `mode: put`, `overwrite: never`, 기존 키는 건너뜀, `no_log` |
 | `FGBK-014` | `Delete the expired backup objects of this target` | `amazon.aws.s3_object` | `mode: delobj`, 파일명 시각 기준 보관 정리, `no_log` |
+| `FGBK-015` | `Pick the previous backup object of the same target (member may differ)` | `ansible.builtin.set_fact` | 순수 함수 (파일명 시각 기준 직전 객체, 멤버 무관, 없으면 빈 값) |
+| `FGBK-016` | `Read the previous backup object from RustFS for comparison` | `amazon.aws.s3_object` | `mode: getstr`, 직전 객체가 있을 때만, `no_log` |
+| `FGBK-017` | `Compare with the previous backup and keep only section and item names` | `ansible.builtin.set_fact` | 순수 함수, `no_log`, 값은 결과에 넣지 않음 |
+| `FGBK-018` | `Report the changed sections (names only, no values)` | `ansible.builtin.debug` | 읽기 전용, 변경이 있을 때만 이름만 출력 |
+| `FGBK-019` | `Read the alert webhook from OpenBao when a change is detected` | `ansible.builtin.set_fact` | 순수 조회, `no_log`, 저장 전에 읽기 |
+| `FGBK-020` | `Assert the alert webhook is configured when a change is detected` | `ansible.builtin.assert` | 읽기 전용, 없으면 저장 전에 `FORTIGATE-ALERT` |
+| `FGBK-021` | `Send the configuration change alert once` | `ansible.builtin.uri` | text/plain POST, 3회 시도, `no_log`, 변경이 있을 때만 |
+| `FGBK-022` | `Assert the alert was delivered` | `ansible.builtin.assert` | 읽기 전용, 전송 실패 시 `FORTIGATE-ALERT` |
 
 
 ## 테스트
