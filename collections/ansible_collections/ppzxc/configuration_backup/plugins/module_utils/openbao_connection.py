@@ -146,7 +146,7 @@ def _via_chain(read: Read, via: str | None) -> list[dict[str, Any]]:
         if via in seen:
             raise ConnectionResolutionError(f"via 순환입니다: {via}")
         seen.add(via)
-        asset, _, name = via.partition("/")
+        asset, _sep, name = via.partition("/")
         endpoints = _endpoints(read, asset) if asset else {}
         if name not in endpoints:
             raise ConnectionResolutionError(f"via 대상 Endpoint가 없습니다: {via}")

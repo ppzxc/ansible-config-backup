@@ -1,22 +1,11 @@
+# Copyright: Contributors to ppzxc/ansible-config-backup
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+
 """공용 OpenBao 읽기 지점 lookup — 규칙과 구현은 plugins/module_utils/openbao.py에 있다(이 파일은 얇은 어댑터)."""
-
-from __future__ import annotations
-
-from typing import Any
-
-from ansible.errors import AnsibleLookupError
-from ansible.plugins.lookup import LookupBase
-from ansible.utils.display import Display
-from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao import (
-    DEFAULT_DOCS,
-    OpenBaoError,
-    Reader,
-    doc_path,
-)
 
 DOCUMENTATION = r"""
 name: openbao_doc
-author: ppzxc
+author: ppzxc (@ppzxc)
 short_description: 공용 OpenBao 읽기 지점(KV v2, 읽기 전용)
 description:
   - C(<마운트>/<문서 경로>) 문서를 읽어 데이터 맵을 돌려준다. 마운트는 C(inventory)·C(secrets)뿐이다.
@@ -44,6 +33,18 @@ options:
     type: bool
     default: false
 """
+
+from typing import Any
+
+from ansible.errors import AnsibleLookupError
+from ansible.plugins.lookup import LookupBase
+from ansible.utils.display import Display
+from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao import (
+    DEFAULT_DOCS,
+    OpenBaoError,
+    Reader,
+    doc_path,
+)
 
 display = Display()
 

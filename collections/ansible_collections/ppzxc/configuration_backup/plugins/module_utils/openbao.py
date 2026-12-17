@@ -192,7 +192,7 @@ class Reader:
 
     # --- 읽기 --------------------------------------------------------------
     def read(self, doc: str, required: bool = True) -> Any:
-        mount, _, rest = doc.partition("/")
+        mount, _sep, rest = doc.partition("/")
         if mount not in MOUNTS or not rest:
             raise OpenBaoError(f"알 수 없는 문서 경로입니다: {doc} (마운트는 {', '.join(MOUNTS)})")
         if doc in self._memo:
@@ -213,7 +213,7 @@ class Reader:
         문서와 하위 문서를 함께 가진 이름은 한 번만 나온다. 접두어 아래에 아무것도 없으면(404) 빈 목록이다.
         오류 규칙은 ``read``와 같다(403 재로그인, 메시지에 경로와 상태만).
         """
-        mount, _, rest = prefix.strip("/").partition("/")
+        mount, _sep, rest = prefix.strip("/").partition("/")
         if mount not in MOUNTS or not rest:
             raise OpenBaoError(f"알 수 없는 문서 경로입니다: {prefix} (마운트는 {', '.join(MOUNTS)})")
         try:
@@ -265,7 +265,7 @@ class Reader:
     def _send(self, req: urllib.request.Request, what: str) -> Any:
         ctx = self._context()
         try:
-            with openbao_http.urlopen(req, timeout=TIMEOUT, context=ctx) as resp:
+            with openbao_http.open_request(req, timeout=TIMEOUT, context=ctx) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:

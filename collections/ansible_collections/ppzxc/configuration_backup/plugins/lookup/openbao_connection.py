@@ -1,22 +1,11 @@
+# Copyright: Contributors to ppzxc/ansible-config-backup
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+
 """Asset 접속 해석 lookup — 결정은 plugins/module_utils/openbao_connection.py의 resolve(순수 함수)에 있다."""
-
-from __future__ import annotations
-
-from typing import Any
-
-from ansible.errors import AnsibleLookupError
-from ansible.plugins.lookup import LookupBase
-from ansible.utils.display import Display
-from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao import OpenBaoError, Reader
-from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao_connection import (
-    ConnectionResolutionError,
-    preference_list,
-    resolve,
-)
 
 DOCUMENTATION = r"""
 name: openbao_connection
-author: ppzxc
+author: ppzxc (@ppzxc)
 short_description: OpenBao 문서로 Asset 접속 해석(Endpoint 선택, 로그인, 승격, via 체인) — 읽기 전용
 description:
   - 결과 맵은 비밀을 담는다. 호출 태스크는 no_log여야 한다. 실패 사유(문서 경로·키 이름)는 표시 채널로 따로 낸다.
@@ -34,7 +23,20 @@ options:
   preference:
     description: Endpoint 이름 선호 순서. 없으면 블록의 C(endpoint_preference), 그것도 없으면 C([ssh]).
     type: list
+    elements: str
 """
+
+from typing import Any
+
+from ansible.errors import AnsibleLookupError
+from ansible.plugins.lookup import LookupBase
+from ansible.utils.display import Display
+from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao import OpenBaoError, Reader
+from ansible_collections.ppzxc.configuration_backup.plugins.module_utils.openbao_connection import (
+    ConnectionResolutionError,
+    preference_list,
+    resolve,
+)
 
 display = Display()
 
